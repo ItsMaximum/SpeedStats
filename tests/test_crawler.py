@@ -91,23 +91,22 @@ async def test_404_is_not_retried():
     await client.aclose()
 
 
-async def test_leaderboard_endpoints_are_normalised():
+async def test_leaderboard_request_and_page():
+    sent = []
+
     def handler(request):
-        params = json.loads(
-            httpx.URL(str(request.url)).params["_r"] + "=="
-            and __import__("base64").urlsafe_b64decode(httpx.URL(str(request.url)).params["_r"] + "==")
+        assert request.url.path.endswith("GetGameLeaderboard2")
+        sent.append(json.loads(__import__("base64").urlsafe_b64decode(request.url.params["_r"] + "==")))
+        return httpx.Response(
+            200, json={"playerList": [{"id": "p"}], "runList": [{"id": "r"}], "pagination": {"pages": "2"}}
         )
-        assert params["params"]["obsolete"] == 1 and params["params"]["verified"] == 1
-        if request.url.path.endswith("GetGameLeaderboard"):
-            body = {"leaderboard": {"players": [{"id": "p"}], "runs": [{"id": "r"}], "pagination": {"pages": 3}}}
-        else:
-            body = {"playerList": [{"id": "p"}], "runList": [{"id": "r"}], "pagination": {"pages": 2}}
-        return httpx.Response(200, json=body)
 
     client, _ = make_client(handler, [])
-    one = await client.get_leaderboard("g", "c", 1, 1)
-    two = await client.get_leaderboard("g", "c", 1, 2)
-    assert one.pages == 3 and two.pages == 2 and one.runs == two.runs == [{"id": "r"}]
+    page = await client.get_leaderboard("g", "c", 1)
+    await client.get_leaderboard("g", "c", 3, "lv")
+    assert page.pages == 2 and page.runs == [{"id": "r"}] and page.players == [{"id": "p"}]
+    assert sent[0]["params"] == {"gameId": "g", "categoryId": "c", "obsolete": 1, "video": 0, "verified": 1}
+    assert sent[1]["params"]["levelId"] == "lv" and sent[1]["page"] == 3
     await client.aclose()
 
 
@@ -287,36 +286,56 @@ def test_v2_value_formats_are_converted():
 async def test_crawls_a_game_in_the_current_v2_format(tmp_path):
     from scraper.crawl import CrawlConfig, Crawler
 
-    sent: dict[str, dict] = {}
+    boards: list[tuple] = []
 
     def handler(request):
         endpoint = request.url.path.rsplit("/", 1)[-1]
         params = json.loads(__import__("base64").urlsafe_b64decode(request.url.params["_r"] + "=="))
-        sent[endpoint] = params
         if endpoint == "GetGameData":
             # proto3 JSON: 64-bit ints as strings, empty lists and default values (defaultTimer 0) omitted
             body = {
                 "game": {"id": "g", "name": "Game", "url": "game"},
-                "categories": [{"id": "c", "name": "Any%", "position": "0", "numPlayers": "1"}],
+                "categories": [
+                    {"id": "c", "name": "Any%", "position": "0", "numPlayers": "1"},
+                    {"id": "il", "name": "Level", "isPerLevel": True},
+                    {"id": "old", "name": "Old", "archived": True},
+                ],
+                "levels": [
+                    {"id": "l1", "name": "One"},
+                    {"id": "l2", "name": "Two"},
+                    {"id": "l3", "name": "Gone", "archived": True},
+                ],
                 "platforms": [{"id": "pc", "name": "PC", "url": "pc", "year": "2000"}],
             }
-        elif endpoint == "GetGameLeaderboard":
-            page = params["page"]
-            runs = [
-                {
-                    "id": f"r{page}",
-                    "gameId": "g",
-                    "categoryId": "c",
-                    "time": "61.500s",
-                    "performedAt": "2026-04-18T05:03:31Z",
-                    "submittedAt": "2026-04-18T05:09:57Z",
-                    "place": "1",
-                    "playerIds": ["p"],
-                }
-            ]
-            body = {"leaderboard": {"pagination": {"count": "2", "page": str(page), "pages": "2", "per": "200"}}}
+        elif endpoint == "GetGameLeaderboard2":
+            board, page = params["params"], params["page"]
+            boards.append((board["categoryId"], board.get("levelId"), page))
+            if board["categoryId"] == "il":
+                if board.get("levelId") is None:
+                    return httpx.Response(400, json={"error": "Bad Request"})
+                body = {"pagination": {"pages": "1"}}
+                if board["levelId"] == "l2":
+                    body |= {
+                        "runList": [{"id": "lr", "gameId": "g", "categoryId": "il", "levelId": "l2", "time": "5s"}]
+                    }
+                return httpx.Response(200, json=body)
+            body = {"pagination": {"count": "2", "page": str(page), "pages": "2", "per": "100"}}
             if page == 1:
-                body["leaderboard"] |= {"runs": runs, "players": [{"id": "p", "name": "Runner", "areaId": "us"}]}
+                body |= {
+                    "runList": [
+                        {
+                            "id": "r1",
+                            "gameId": "g",
+                            "categoryId": "c",
+                            "time": "61.500s",
+                            "performedAt": "2026-04-18T05:03:31Z",
+                            "submittedAt": "2026-04-18T05:09:57Z",
+                            "place": "1",
+                            "playerIds": ["p"],
+                        }
+                    ],
+                    "playerList": [{"id": "p", "name": "Runner", "areaId": "us"}],
+                }
         else:
             return httpx.Response(404)
         return httpx.Response(200, json=body)
@@ -327,11 +346,17 @@ async def test_crawls_a_game_in_the_current_v2_format(tmp_path):
     await Crawler(client, writer, CrawlConfig()).crawl_game("g")
     await writer.drain()
     con = writer.con
+    assert sorted(boards, key=str) == sorted(
+        [("c", None, 1), ("c", None, 2), ("il", "l1", 1), ("il", "l2", 1)], key=str
+    )
     assert con.execute("SELECT default_timer FROM raw_games").fetchone() == (0,)
-    assert con.execute("SELECT run_id, time, date, date_submitted FROM raw_runs").fetchall() == [
-        ("r1", 61.5, 1776488611, 1776488997)
+    assert con.execute(
+        "SELECT run_id, level_id, time, date, date_submitted FROM raw_runs ORDER BY run_id"
+    ).fetchall() == [
+        ("lr", "l2", 5.0, None, None),
+        ("r1", None, 61.5, 1776488611, 1776488997),
     ]
-    assert con.execute("SELECT status, pages, runs FROM crawl_checkpoint").fetchone() == ("done", 2, 1)
+    assert con.execute("SELECT status, pages, runs FROM crawl_checkpoint").fetchone() == ("done", 4, 2)
     await writer.close()
     await client.aclose()
 

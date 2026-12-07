@@ -176,16 +176,15 @@ class SrcClient:
     async def get_game_data(self, game_id: str) -> dict[str, Any]:
         return await self.request("GetGameData", {"gameId": game_id})
 
-    async def get_leaderboard(self, game_id: str, category_id: str, page: int, lb_type: int) -> LeaderboardPage:
-        """Both leaderboard endpoints, normalised. Always obsolete runs included, verified only, no video filter."""
-        params = {
-            "params": {"gameId": game_id, "categoryId": category_id, "obsolete": 1, "video": 0, "verified": 1},
-            "page": page,
-        }
-        if lb_type == 1:
-            data = (await self.request("GetGameLeaderboard", params))["leaderboard"]
-            return LeaderboardPage(data.get("players", []), data.get("runs", []), as_int(data["pagination"]["pages"]))
-        data = await self.request("GetGameLeaderboard2", params)
+    async def get_leaderboard(
+        self, game_id: str, category_id: str, page: int, level_id: str | None = None
+    ) -> LeaderboardPage:
+        """One page (100 runs) of a board: obsolete runs included, verified only, no video filter. Per-level
+        categories need a levelId (GetGameLeaderboard, which returned every level at once, was removed in 2026-12)."""
+        board: dict[str, Any] = {"gameId": game_id, "categoryId": category_id, "obsolete": 1, "video": 0, "verified": 1}
+        if level_id:
+            board["levelId"] = level_id
+        data = await self.request("GetGameLeaderboard2", {"params": board, "page": page})
         return LeaderboardPage(data.get("playerList", []), data.get("runList", []), as_int(data["pagination"]["pages"]))
 
 
