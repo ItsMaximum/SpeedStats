@@ -91,7 +91,7 @@ jobs:
           if [ -z "$CLOUDFLARE_TUNNEL_TOKEN" ]; then echo "CLOUDFLARE_TUNNEL_TOKEN secret is not set" >&2; exit 1; fi
           docker compose pull api dozzle cloudflared
           docker compose up -d api dozzle cloudflared
-          docker image prune -f
+          docker image prune -af
       - name: Wait for the API to come up
         run: |
           for i in $(seq 1 30); do
