@@ -42,7 +42,7 @@ services:
     network_mode: host
     command: tunnel --no-autoupdate run
     environment:
-      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
     logging:
       driver: json-file
       options: { max-size: "20m", max-file: "5" }
