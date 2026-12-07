@@ -1,6 +1,6 @@
 # Production layout on the VM. Everything lives under /opt/speedstats: data/ (databases), .env (secrets).
-# The cloudflared tunnel runs on the host (systemd) and routes speedstats.app -> localhost:8000 and
-# logs.speedstats.app -> localhost:9999 (behind Cloudflare Access).
+# The cloudflared service below is the Cloudflare Tunnel: its routes are set in the Zero Trust dashboard
+# (speedstats.app -> localhost:8000, logs.speedstats.app -> localhost:9999 behind Cloudflare Access).
 
 services:
   api:
@@ -35,6 +35,17 @@ services:
     environment:
       DOZZLE_NO_ANALYTICS: "true"
       DOZZLE_ENABLE_ACTIONS: "true"
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.0
+    restart: unless-stopped
+    network_mode: host
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "5" }
 
   # run on demand by the scrape workflow with SPEEDSTATS_IMAGE set to the api's image:
   #   docker compose run --rm scraper all --resume
