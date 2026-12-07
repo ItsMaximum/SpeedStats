@@ -71,7 +71,6 @@ jobs:
           EXCLUDED_PLAYERS=${{ secrets.EXCLUDED_PLAYERS }}
           CLOUDFLARE_ZONE_ID=${{ secrets.CLOUDFLARE_ZONE_ID }}
           CLOUDFLARE_API_TOKEN=${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_TUNNEL_TOKEN=${{ secrets.CLOUDFLARE_TUNNEL_TOKEN }}
           R2_ACCOUNT_ID=${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID=${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY=${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -87,7 +86,9 @@ jobs:
       - name: Pull and restart the API
         env:
           SPEEDSTATS_IMAGE: ${{ needs.build.outputs.image }}:${{ env.REF }}
+          CLOUDFLARE_TUNNEL_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_TOKEN }}
         run: |
+          if [ -z "$CLOUDFLARE_TUNNEL_TOKEN" ]; then echo "CLOUDFLARE_TUNNEL_TOKEN secret is not set" >&2; exit 1; fi
           docker compose pull api dozzle cloudflared
           docker compose up -d api dozzle cloudflared
           docker image prune -f

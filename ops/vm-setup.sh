@@ -14,8 +14,8 @@
 #   3. installs RUNNERS (default 2) GitHub Actions self-hosted runners as systemd services (label: speedstats).
 #      A runner takes one job at a time, so with two a Deploy does not wait for the weekly scrape. Re-run the
 #      script with a fresh RUNNER_TOKEN to add a runner to an existing host.
-#   4. starts the api, dozzle and cloudflared (Cloudflare Tunnel) containers; tunnel routes are set in the
-#      Zero Trust dashboard:
+#   4. starts the api + dozzle containers (Deploy adds cloudflared, the Cloudflare Tunnel); tunnel routes are set
+#      in the Zero Trust dashboard:
 #   speedstats.app      -> http://localhost:8000
 #   logs.speedstats.app -> http://localhost:9999   (put a Cloudflare Access policy in front of it)
 
@@ -93,20 +93,20 @@ for n in $(seq 1 "$RUNNERS"); do
 done
 
 # 4. Containers -------------------------------------------------------------------------------------------------
-log "starting api, dozzle and cloudflared"
+log "starting api + dozzle (the Deploy workflow starts cloudflared, which needs the tunnel token secret)"
 cd "$BASE"
 if [ ! -f docker-compose.yml ]; then
   curl -fsSL -o docker-compose.yml "https://raw.githubusercontent.com/$GH_REPO/main/docker-compose.yml"
 fi
-$DOCKER compose pull api dozzle cloudflared || true
-$DOCKER compose up -d api dozzle cloudflared
+$DOCKER compose pull api dozzle || true
+$DOCKER compose up -d api dozzle
 
 log "done"
 cat <<EOF
 
 Next steps:
-  1. GitHub -> Actions -> Deploy -> Run workflow: writes $BASE/.env from the repository secrets (including
-     CLOUDFLARE_TUNNEL_TOKEN) and starts the API and the tunnel
+  1. GitHub -> Actions -> Deploy -> Run workflow: writes $BASE/.env from the repository secrets and starts the
+     API and the tunnel (CLOUDFLARE_TUNNEL_TOKEN secret)
   2. Cloudflare Zero Trust -> Tunnels -> your tunnel -> add public hostnames:
        speedstats.app      -> http://localhost:8000
        logs.speedstats.app -> http://localhost:9999  (+ an Access policy)
