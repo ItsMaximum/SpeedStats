@@ -24,7 +24,7 @@ jobs:
     runs-on: [self-hosted, speedstats]
     timeout-minutes: 1440
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Mask proxy names in this run's log
         env:
           SRC_PROXIES: ${{ secrets.SRC_PROXIES }}
