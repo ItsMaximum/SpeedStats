@@ -18,7 +18,7 @@ from scraper.writer import DbWriter, now
 log = logging.getLogger("speedstats.crawl")
 
 STAGES = ["", "static", "series_listed", "series_games_listed", "games_listed", "games_crawled"]
-LEADERBOARD_TYPE = 1  # 1 = GetGameLeaderboard (200 runs/page), 2 = GetGameLeaderboard2 (100 runs/page)
+LEADERBOARD_TYPE = 2  # recorded on raw_runs; 2 = GetGameLeaderboard2
 # Series whose v2 GetGameList(seriesId) is incomplete (Harry Potter: 4 of 39 games); use the v1 API for these.
 V1_SERIES = {"15ndxp7r"}
 
@@ -254,10 +254,17 @@ class Crawler:
                 return
             try:
                 await self._put_game_data(game_id, data)
-                categories = [c for c in data.get("categories", []) if c["id"] not in self.cfg.excluded_categories]
+                # archived categories and levels have no leaderboard (400 "not a leaderboard of this game")
+                categories = [
+                    c
+                    for c in data.get("categories", [])
+                    if c["id"] not in self.cfg.excluded_categories and not c.get("archived")
+                ]
                 result.categories = len(categories)
+                levels = [lv["id"] for lv in data.get("levels", []) if not lv.get("archived")]
+                boards = [(c["id"], lv) for c in categories for lv in (levels if c.get("isPerLevel") else [None])]
                 outcomes = await asyncio.gather(
-                    *(self.crawl_category(game_id, c["id"]) for c in categories), return_exceptions=True
+                    *(self.crawl_category(game_id, c, lv) for c, lv in boards), return_exceptions=True
                 )
             except Exception as e:  # malformed payload etc.
                 await self._checkpoint(game_id, "error", result, self.client.pool.redact(f"{type(e).__name__}: {e}"))
@@ -346,18 +353,18 @@ class Crawler:
             ],
         )
 
-    async def crawl_category(self, game_id: str, category_id: str) -> tuple[int, int]:
+    async def crawl_category(self, game_id: str, category_id: str, level_id: str | None = None) -> tuple[int, int]:
         lb_type = LEADERBOARD_TYPE
-        first = await self.client.get_leaderboard(game_id, category_id, 1, lb_type)
-        runs = await self._put_page(first, lb_type, 1)
+        first = await self.client.get_leaderboard(game_id, category_id, 1, level_id)
+        runs = await self._put_page(first, lb_type, 1, level_id)
         rest = await asyncio.gather(
-            *(self.client.get_leaderboard(game_id, category_id, p, lb_type) for p in range(2, first.pages + 1))
+            *(self.client.get_leaderboard(game_id, category_id, p, level_id) for p in range(2, first.pages + 1))
         )
         for p, page in enumerate(rest, start=2):
-            runs += await self._put_page(page, lb_type, p)
+            runs += await self._put_page(page, lb_type, p, level_id)
         return max(first.pages, 1), runs
 
-    async def _put_page(self, page: LeaderboardPage, lb_type: int, page_no: int) -> int:
+    async def _put_page(self, page: LeaderboardPage, lb_type: int, page_no: int, level_id: str | None = None) -> int:
         seen = now()
         await self.writer.put(
             "raw_players",
@@ -380,7 +387,7 @@ class Crawler:
                 "run_id": r["id"],
                 "game_id": r["gameId"],
                 "category_id": r["categoryId"],
-                "level_id": r.get("levelId"),
+                "level_id": r.get("levelId") or level_id,
                 "value_ids": r.get("valueIds") or [],
                 "player_ids": r.get("playerIds") or [],
                 "platform_id": r.get("platformId"),
