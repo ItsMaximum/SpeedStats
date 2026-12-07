@@ -89,12 +89,13 @@ sequenceDiagram
 ```mermaid
 flowchart TB
     GH[GitHub Actions<br/>Deploy on push, Weekly scrape on Sunday]
-    CF[Cloudflare tunnel]
+    CF[Cloudflare edge]
     subgraph VM["Oracle VM"]
         R[self-hosted runner]
         SC[scraper<br/>weekly]
         API[api]
         DZ[dozzle<br/>container logs]
+        T[cloudflared<br/>tunnel]
         DATA["data/ (database files)"]
         R -->|docker compose run| SC
         R -->|docker compose up| API
@@ -102,8 +103,9 @@ flowchart TB
         API --- DATA
     end
     GH --> R
-    CF -->|speedstats.app| API
-    CF -->|logs.speedstats.app| DZ
+    CF <-->|tunnel| T
+    T -->|speedstats.app| API
+    T -->|logs.speedstats.app| DZ
 ```
 
 Nothing needs ssh after the one-time `ops/vm-setup.sh`: deploys and scrapes are GitHub Actions runs (logs,
