@@ -35,6 +35,17 @@ def _unfinished_crawl(data_dir: Path) -> Path | None:
     return None if row and row[0] == "games_crawled" else latest
 
 
+def _remove_stale_crawls(data_dir: Path) -> None:
+    """Before a fresh full crawl: delete crawl files of earlier runs, except the crawl behind the live data."""
+    live = paths.read_current(data_dir)
+    keep = paths.crawl_path(data_dir, live.stem.removeprefix("speedstats-")) if live else None
+    for crawl in paths.work_dir(data_dir).glob("crawl-*.duckdb"):
+        if crawl != keep:
+            crawl.unlink(missing_ok=True)
+            Path(f"{crawl}.wal").unlink(missing_ok=True)
+            logging.info("removed stale crawl file %s", crawl.name)
+
+
 async def _run_crawl(path: Path, cfg, resume: bool) -> None:
     from scraper.crawl import Crawler
     from scraper.proxy_pool import ProxyPool
@@ -82,6 +93,8 @@ def cmd_crawl(args: argparse.Namespace) -> int:
     elif args.resume and (unfinished := _unfinished_crawl(data_dir)) is not None:
         path, resume = unfinished, True  # continue the unfinished crawl
     else:
+        if not (args.only_series or args.only_game):
+            _remove_stale_crawls(data_dir)
         path = paths.crawl_path(data_dir, new_version())  # nothing to resume: start fresh
     cfg = CrawlConfig(
         excluded_games=set(settings.excluded_games),

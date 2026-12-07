@@ -400,3 +400,27 @@ async def test_list_429_pauses_only_list_requests(monkeypatch):
     assert not proxy.ready(clock[0], LIST) and proxy.ready(clock[0])
     clock[0] += 45
     assert proxy.ready(clock[0], LIST)
+
+
+def test_fresh_crawl_removes_stale_crawls_but_keeps_the_live_one(tmp_path):
+    from scraper.__main__ import _remove_stale_crawls
+    from speedstats import paths
+
+    for version in ("20261122T061841Z", "20261129T061940Z", "20261206T061902Z"):
+        paths.crawl_path(tmp_path, version).write_bytes(b"x")
+    paths.work_dir(tmp_path).joinpath("crawl-20261206T061902Z.duckdb.wal").write_bytes(b"x")
+    live = paths.published_path(tmp_path, "20261122T061841Z")
+    live.write_bytes(b"x")
+    paths.write_current(tmp_path, live)
+
+    _remove_stale_crawls(tmp_path)
+    assert sorted(p.name for p in paths.work_dir(tmp_path).iterdir()) == ["crawl-20261122T061841Z.duckdb"]
+
+
+def test_fresh_crawl_without_live_data_removes_every_old_crawl(tmp_path):
+    from scraper.__main__ import _remove_stale_crawls
+    from speedstats import paths
+
+    paths.crawl_path(tmp_path, "20261129T061940Z").write_bytes(b"x")
+    _remove_stale_crawls(tmp_path)
+    assert list(paths.work_dir(tmp_path).glob("crawl-*")) == []
