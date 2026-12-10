@@ -31,7 +31,7 @@ flowchart LR
 
 | stage | what it does | output |
 |---|---|---|
-| **crawl** (`crawl.py`) | Lists all series and games, then fetches every game's data and every leaderboard page. Requests go through a pool of proxies (`proxy_pool.py`, one IP each; speedrun.com allows 500 requests per 20-minute window per IP, plus about 10 per minute for the list endpoints, so each proxy spends its budgets then waits for its window to end). Rows are appended as they arrive; a checkpoint per game makes a crashed crawl resumable. | `data/work/crawl-<version>.duckdb` (raw tables: `raw_runs`, `raw_players`, `raw_games`, ...) |
+| **crawl** (`crawl.py`) | Lists all series and games, then fetches every game's runs and data. Runs come from the v1 API (`v1_runs.py`): `/runs?game=` verified, 200 per page, players embedded, paged in the one deterministic order (`orderby=game`). v1 serves at most 10,000 runs per query, so a game with more is split by category, then by level; a board still over the limit is fetched through v2 `GetGameLeaderboard2` (100 per page). The game's `runCount` (v2) must match what v1 returned, otherwise the game is refetched and then crawled entirely through v2. Game details, lists and `--runs-source v2` use the v2 API. Requests go through a pool of proxies (`proxy_pool.py`, one IP each; each proxy has its own budgets: v2 500 requests per 20-minute window, the v2 list endpoints about 10 per minute, v1 about 900 per 5 minutes (HTTP 420 when exceeded), so each proxy spends a budget then waits for that window to end). Rows are appended as they arrive; a checkpoint per game makes a crashed crawl resumable. | `data/work/crawl-<version>.duckdb` (raw tables: `raw_runs`, `raw_players`, `raw_games`, ...) |
 | **score** (`sql/normalize.sql`, `sql/score.sql`) | Builds each leaderboard (best run per player set), computes the value of every run with the [formula](https://www.desmos.com/calculator/uvredthnmv), credits it to the players, and precomputes the all-games player ranking. Pure SQL, runs in ~30 s for 5M runs. | `data/speedstats-<version>.duckdb` (`runs`, `player_ranks`, lookup tables, `meta`) |
 | **validate** (`validate.py`) | Sanity gates: enough leaderboards, no errored games, row/game/player counts and total value close to last week, top-100 mostly unchanged, smoke queries. | pass / fail + a report in the GitHub job summary |
 | **publish** (`publish.py`) | Writes the new file's name into `data/CURRENT` (a one-line text file next to the databases, replaced atomically), waits for the API to pick it up, purges the Cloudflare cache, uploads a parquet snapshot to R2, prunes old files. | live data |
@@ -116,7 +116,7 @@ secrets are GitHub Actions secrets that the Deploy workflow writes to the VM's `
 
 ```
 speedstats/   settings and query-string parsing shared by scraper and API
-scraper/      crawl.py, src_client.py, proxy_pool.py, writer.py, score.py, validate.py, publish.py, sql/
+scraper/      crawl.py, v1_runs.py, src_client.py, proxy_pool.py, writer.py, score.py, validate.py, publish.py, dry_run.py, compare_*.py, sql/
 api/          main.py (routes), db.py, resolve.py, queries.py, schemas.py
 web/          React app (src/query.ts mirrors speedstats/filters.py)
 tests/        pytest; tests/fixtures/crawl.json is a real small crawl, expected-*.csv its golden scoring
@@ -124,3 +124,20 @@ tools/        update_golden.py
 ops/          vm-setup.sh
 .github/      ci.yml, deploy.yml, scrape.yml
 ```
+
+## v1 runs: differences from the v2 crawl, and how it was checked
+
+Differences accepted when runs moved to v1: city-level locations are not crawled (the region is), and the words of a
+leaderboard name with two or more subcategory values follow the variables' order on speedrun.com, not v2's order.
+Runs v1 lists without players are skipped, as v2 never showed them. v1 also lists runs that v2's boards leave out, which
+`normalize.sql` drops from v1 runs: those missing a live value of a subcategory variable that applies to their category
+(no value, or an archived one), emulated runs on a game that bans emulators, and runs with no time the game accepts.
+Known residual differences: v1 cannot say whether a run with only a real time is stored as "time" or "time with loads"
+(a game that times with loads); `normalize.sql` guesses from the game's default timer, which can change whether such a
+run sorts last on its board; and a guest listed among registered players can come in a different position.
+
+`python -m scraper dry-run` (the `dry_run` input of the Weekly scrape workflow) crawls everything through v1,
+crawls a stratified sample of games through both v1 and v2 at the same time, and requires that every run, player and
+a battery of API queries match exactly (`compare_crawls.py`, `compare_api.py`; differences go to
+`data/compare/<stamp>/`). It also scores and validates the full v1 crawl and compares it with the crawl behind the
+live data (informational, since the two are weeks apart). Nothing is published.

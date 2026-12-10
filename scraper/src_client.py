@@ -11,13 +11,13 @@ import json
 import logging
 import random
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import h2.exceptions
 import httpx
 
-from scraper.proxy_pool import LIST, ProxyPool
+from scraper.proxy_pool import LIST, V1, ProxyPool
 
 log = logging.getLogger("speedstats.src")
 
@@ -72,7 +72,8 @@ def as_epoch(value: Any) -> int | None:
     if value is None or value == "":
         return None
     if isinstance(value, str):
-        return int(datetime.fromisoformat(value).timestamp())
+        parsed = datetime.fromisoformat(value)
+        return int((parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)).timestamp())
     return int(value)
 
 
@@ -116,7 +117,7 @@ class SrcClient:
 
     async def request_v1(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """The older v1 REST API; some data (series membership) is more complete there."""
-        return await self._request(API_V1_URI + path, params or {}, f"v1 {path} {params}")
+        return await self._request(API_V1_URI + path, params or {}, f"v1 {path} {params}", V1)
 
     async def _request(self, url: str, query: dict[str, Any], label: str, kind: str = "") -> dict[str, Any]:
         last = "no attempts"
@@ -132,7 +133,7 @@ class SrcClient:
                 await self.pool.release(proxy)
 
             status = resp.status_code
-            if status == 429:
+            if status == 429 or (kind == V1 and status == 420):  # v1 answers "Calm down" with 420
                 await self.pool.rate_limited(proxy, _retry_after(resp), kind)
                 last = "HTTP 429"
                 continue

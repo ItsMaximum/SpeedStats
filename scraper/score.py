@@ -36,6 +36,12 @@ def configure(
         con.execute(f"SET temp_directory = '{tmp.as_posix()}'")
 
 
+def normalize(con: duckdb.DuckDBPyConnection) -> None:
+    """Build the intermediate tables from the raw ones. Crawl files from before a column was added get it first."""
+    con.execute(sql_text("raw_schema.sql"))
+    con.execute(sql_text("normalize.sql"))
+
+
 def _unused_path(path: Path) -> Path:
     if not path.exists():
         return path
@@ -108,7 +114,7 @@ def score_crawl(crawl: Path, data_dir: Path, *, excluded_players: Iterable[str],
         scraped_at = datetime.fromisoformat(started[0]).replace(tzinfo=UTC) if started else datetime.now(UTC)
         errored = con.execute("SELECT COUNT(*) FROM crawl_checkpoint WHERE status = 'error'").fetchone()[0]
         log.info("normalizing %s", crawl.name)
-        con.execute(sql_text("normalize.sql"))
+        normalize(con)
         out = build_published(
             con,
             paths.published_path(data_dir, version),

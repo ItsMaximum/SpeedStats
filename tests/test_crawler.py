@@ -343,7 +343,7 @@ async def test_crawls_a_game_in_the_current_v2_format(tmp_path):
     client, _ = make_client(handler, [])
     writer = DbWriter(tmp_path / "crawl.duckdb")
     writer.start()
-    await Crawler(client, writer, CrawlConfig()).crawl_game("g")
+    await Crawler(client, writer, CrawlConfig(runs_source="v2")).crawl_game("g")
     await writer.drain()
     con = writer.con
     assert sorted(boards, key=str) == sorted(
@@ -402,6 +402,53 @@ async def test_list_429_pauses_only_list_requests(monkeypatch):
     assert proxy.ready(clock[0], LIST)
 
 
+async def test_v1_budget_is_separate_from_the_v2_budget(monkeypatch):
+    from scraper import proxy_pool
+    from scraper.proxy_pool import V1, ProxyPool
+
+    clock = [1000.0]
+    monkeypatch.setattr(proxy_pool.time, "monotonic", lambda: clock[0])
+    pool = ProxyPool.build([], 1, direct_limit=10, window_requests=3, v1_requests=2, v1_seconds=60)
+    proxy = pool.proxies[0]
+    for _ in range(2):
+        await pool.release(await pool.acquire(V1))
+    assert not proxy.ready(clock[0], V1) and proxy.ready(clock[0])  # v1 spent, v2 untouched
+    assert proxy.window_used == 0
+    for _ in range(3):
+        await pool.release(await pool.acquire())
+    assert not proxy.ready(clock[0]) and not proxy.ready(clock[0], V1)
+    clock[0] += 62
+    assert proxy.ready(clock[0], V1) and not proxy.ready(clock[0])  # v1 window is much shorter
+
+
+async def test_v1_420_pauses_only_v1_requests(monkeypatch):
+    from scraper import proxy_pool
+    from scraper.proxy_pool import V1, ProxyPool
+
+    clock = [1000.0]
+    monkeypatch.setattr(proxy_pool.time, "monotonic", lambda: clock[0])
+    pool = ProxyPool.build([], 1, direct_limit=10)
+    proxy = pool.proxies[0]
+    await pool.rate_limited(proxy, None, V1)
+    assert not proxy.ready(clock[0], V1) and proxy.ready(clock[0])
+    clock[0] += 310
+    assert proxy.ready(clock[0], V1)
+
+
+async def test_v1_request_retries_after_420_on_another_proxy():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host.startswith("bad"):
+            return httpx.Response(420)
+        return httpx.Response(200, json={"data": [], "pagination": {"size": 0}})
+
+    client, pool = make_client(handler, ["bad", "good"])
+    out = await client.request_v1("runs", {"game": "g"})
+    assert out["data"] == []
+    bad = next(p for p in pool.proxies if p.app == "bad")
+    assert bad.rate_limited == 1 and bad.v1_blocked_until > 0
+    await client.aclose()
+
+
 def test_fresh_crawl_removes_stale_crawls_but_keeps_the_live_one(tmp_path):
     from scraper.__main__ import _remove_stale_crawls
     from speedstats import paths
@@ -424,3 +471,12 @@ def test_fresh_crawl_without_live_data_removes_every_old_crawl(tmp_path):
     paths.crawl_path(tmp_path, "20261129T061940Z").write_bytes(b"x")
     _remove_stale_crawls(tmp_path)
     assert list(paths.work_dir(tmp_path).glob("crawl-*")) == []
+
+
+def test_dry_run_crawls_are_never_resumed_or_scored_by_default(tmp_path):
+    from scraper.__main__ import _latest_crawl
+    from speedstats import paths
+
+    paths.crawl_path(tmp_path, "20261206T061902Z").write_bytes(b"x")
+    paths.crawl_path(tmp_path, "20261213T061902Z-dryrun-sample-v2").write_bytes(b"x")
+    assert _latest_crawl(tmp_path).name == "crawl-20261206T061902Z.duckdb"
