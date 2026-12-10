@@ -13,8 +13,9 @@ speedstats/ shared: settings, query-string parsing (mirrored in web/src/query.ts
 
 ## How it works
 
-1. **Crawl** (`python -m scraper crawl`): series list -> series games -> all games -> for each game, its data and
-   every leaderboard page, through the Heroku proxies in production. Rows are appended to
+1. **Crawl** (`python -m scraper crawl`): series list -> series games -> all games -> for each game, its runs (v1 API,
+   200 per page with players embedded; `--runs-source v2` fetches every board through the v2 API instead, which is
+   slower but the fallback) and its data (v2), through the Heroku proxies in production. Rows are appended to
    `data/work/crawl-<version>.duckdb` as they arrive (a few hundred MB of RAM, not tens of GB) and progress is
    checkpointed per game, so `--resume` continues a crashed crawl.
 2. **Score** (`python -m scraper score`): `normalize.sql` + `score.sql` reproduce the original Python scoring
@@ -58,6 +59,19 @@ uv run python tools/update_golden.py   # after an intentional scoring change: re
 
 Local crawls use direct requests (no `SRC_PROXIES` in `.env`); keep them to a series or a game.
 
+Compare the v1 and v2 run sources on a few games (`--only-games` takes ids or `@file`), then diff the two crawls:
+
+```bash
+uv run python -m scraper crawl --only-games GAME_ID --version a-v1 --runs-source v1
+uv run python -m scraper crawl --only-games GAME_ID --version a-v2 --runs-source v2
+uv run python -m scraper.compare_crawls data/work/crawl-a-v1.duckdb data/work/crawl-a-v2.duckdb
+uv run python -m scraper.compare_api data/work/crawl-a-v1.duckdb data/work/crawl-a-v2.duckdb
+```
+
+`python -m scraper dry-run` (or the `dry_run` input of the Weekly scrape workflow) does this at full scale on the VM
+without publishing. `--runs-source v2` on `crawl`/`all` (or the workflow's `runs_source` input) is the slow fallback if
+v1 breaks.
+
 ## URLs
 
 A query is `?s=<series>&g=<games>&p=<platforms>&u=<players>&l=<locations>&r=<request type>&m=<limit>`, each box
@@ -68,7 +82,7 @@ links keep working. Every box accepts a name or the speedrun.com abbreviation (`
 `england`); a leading `!` excludes (`s=redball&g=!redball5`); a term cannot contain a comma. Players and
 locations narrow the result; series, games and platforms combine. Locations take a continent (`Europe` or its code `EU`; `AF AS EU NA OC SA`), a country
 (`United States`, `us`) or any speedrun.com area under one (`Colorado`, `us/co`, `England`), matched by the
-player's profile location. Where a continent code is also a country code (`af`, `as`, `na`, `sa`) the continent
+player's profile location (region level; cities are not crawled). Where a continent code is also a country code (`af`, `as`, `na`, `sa`) the continent
 wins; use the country's name. The form writes speedrun.com abbreviations into the URL (`g=fpa1`), also for a
 name you typed once the query has resolved it; full names still resolve. Run-level tables (runs, records) report
 the run's points as `Points`, rounded to two decimals.

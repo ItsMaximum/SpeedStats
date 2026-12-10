@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from scraper.src_client import CrawlError, LeaderboardPage, NotFound, SrcClient, as_epoch, as_int, as_seconds
+from scraper.v1_runs import V1Runs, map_player, map_run, player_key, run_players
 from scraper.writer import DbWriter, now
 
 log = logging.getLogger("speedstats.crawl")
@@ -29,7 +30,8 @@ class CrawlConfig:
     excluded_categories: set[str] = field(default_factory=set)
     games_in_flight: int = 48
     only_series: str | None = None
-    only_game: str | None = None
+    only_games: list[str] | None = None
+    runs_source: str = "v1"  # "v1": runs through the v1 API; "v2": every board through GetGameLeaderboard2
 
 
 @dataclass
@@ -49,6 +51,7 @@ class Crawler:
         self.writer = writer
         self.cfg = cfg
         self.game_sem = asyncio.Semaphore(cfg.games_in_flight)
+        self.v1 = V1Runs(client)
         self.done = 0
         self.total = 0
         self.started = time.monotonic()
@@ -70,8 +73,8 @@ class Crawler:
         if not self.stage_reached("static"):
             await self.stage_static()
             await self.finish_stage("static")
-        if self.cfg.only_game:
-            game_ids = [self.cfg.only_game]
+        if self.cfg.only_games:
+            game_ids = list(self.cfg.only_games)
         else:
             if not self.stage_reached("series_listed"):
                 await self.stage_series()
@@ -254,18 +257,15 @@ class Crawler:
                 return
             try:
                 await self._put_game_data(game_id, data)
-                # archived categories and levels have no leaderboard (400 "not a leaderboard of this game")
-                categories = [
-                    c
+                result.categories = sum(
+                    1
                     for c in data.get("categories", [])
                     if c["id"] not in self.cfg.excluded_categories and not c.get("archived")
-                ]
-                result.categories = len(categories)
-                levels = [lv["id"] for lv in data.get("levels", []) if not lv.get("archived")]
-                boards = [(c["id"], lv) for c in categories for lv in (levels if c.get("isPerLevel") else [None])]
-                outcomes = await asyncio.gather(
-                    *(self.crawl_category(game_id, c, lv) for c, lv in boards), return_exceptions=True
                 )
+                if self.cfg.runs_source == "v1":
+                    outcomes = await self._runs_from_v1(game_id, data)
+                else:
+                    outcomes = await self._v2_boards(game_id, data)
             except Exception as e:  # malformed payload etc.
                 await self._checkpoint(game_id, "error", result, self.client.pool.redact(f"{type(e).__name__}: {e}"))
                 return
@@ -281,6 +281,61 @@ class Crawler:
                 await self._checkpoint(game_id, "done", result)
             self._progress("games")
 
+    async def _v2_boards(
+        self, game_id: str, data: dict[str, Any], only: list[tuple[str, str | None]] | None = None
+    ) -> list[tuple[int, int] | BaseException]:
+        """The runs of every board (or just `only`) through GetGameLeaderboard2."""
+        if only is None:
+            # archived categories and levels have no leaderboard (400 "not a leaderboard of this game")
+            categories = [c for c in data.get("categories", []) if not c.get("archived")]
+            levels = [lv["id"] for lv in data.get("levels", []) if not lv.get("archived")]
+            only = [(c["id"], lv) for c in categories for lv in (levels if c.get("isPerLevel") else [None])]
+        boards = [(c, lv) for c, lv in only if c not in self.cfg.excluded_categories]
+        return await asyncio.gather(*(self.crawl_category(game_id, c, lv) for c, lv in boards), return_exceptions=True)
+
+    async def _runs_from_v1(self, game_id: str, data: dict[str, Any]) -> list[tuple[int, int] | BaseException]:
+        """All verified runs of the game through v1; the game's v2 runCount checks that none were missed.
+
+        Boards v1 cannot deliver (10,000+ runs in one category and level), and whole games it fails on or comes up
+        short for, go through the v2 board endpoint instead."""
+        count = data["game"].get("runCount")
+        expected = None if count is None else as_int(count)
+        if expected == 0:
+            return []
+        try:
+            got = await self.v1.fetch(game_id, expected, data)
+            if expected is not None and not got.fallback and not got.partial:
+                tolerance = max(2, expected // 1000)  # runs verified or removed while the crawl was running
+                if expected - len(got.runs) > tolerance:
+                    log.info("game %s: v1 returned %d of %d runs, fetching again", game_id, len(got.runs), expected)
+                    again = await self.v1.fetch(game_id, expected, data)
+                    again.requests += got.requests
+                    got = again if len(again.runs) >= len(got.runs) else got
+                    if expected - len(got.runs) > tolerance:
+                        raise CrawlError(f"v1 returned {len(got.runs)} of {expected} runs")
+        except CrawlError as e:
+            log.warning("game %s: runs through v2 instead (%s)", game_id, self.client.pool.redact(str(e)))
+            return await self._v2_boards(game_id, data)
+
+        players: dict[str, dict[str, Any]] = {}
+        rows = []
+        for run in got.runs.values():
+            row = map_run(run)
+            if row is None or row["category_id"] in self.cfg.excluded_categories:
+                continue
+            row.update(ord=self.writer.next_ord(), page=0)
+            rows.append(row)
+            for player in run_players(run):
+                players.setdefault(player_key(player), player)
+        seen = now()
+        await self.writer.put("raw_players", [{**map_player(p), "seen_at": seen} for p in players.values()])
+        await self.writer.put("raw_runs", rows)
+        outcomes: list[tuple[int, int] | BaseException] = [(got.requests, len(rows))]
+        if got.fallback:
+            log.info("game %s: %d board(s) with 10,000+ runs through v2", game_id, len(got.fallback))
+            outcomes += await self._v2_boards(game_id, data, got.fallback)
+        return outcomes
+
     async def _put_game_data(self, game_id: str, data: dict[str, Any]) -> None:
         seen = now()
         game = data["game"]
@@ -293,6 +348,9 @@ class Crawler:
                     "name": game["name"].strip(),
                     "url": game.get("url"),
                     "default_timer": as_int(game.get("defaultTimer")),
+                    "load_times": bool(game.get("loadTimes")),
+                    "emulator": as_int(game.get("emulator")),
+                    "valid_timers": sum(1 << int(t) for t in game.get("validTimers", [])) or None,
                     "seen_at": seen,
                 }
             ],
@@ -314,7 +372,13 @@ class Crawler:
         await w.put(
             "raw_levels",
             [
-                {"id": lv["id"], "game_id": game_id, "name": lv["name"].strip(), "seen_at": seen}
+                {
+                    "id": lv["id"],
+                    "game_id": game_id,
+                    "name": lv["name"].strip(),
+                    "seen_at": seen,
+                    "archived": bool(lv.get("archived")),
+                }
                 for lv in data.get("levels", [])
             ],
         )
@@ -328,6 +392,11 @@ class Crawler:
                     "is_subcategory": bool(v.get("isSubcategory")),
                     "archived": bool(v.get("archived")),
                     "seen_at": seen,
+                    "position": as_int(v.get("position")),
+                    "category_scope": as_int(v.get("categoryScope")),
+                    "level_scope": as_int(v.get("levelScope")),
+                    "scope_category_id": v.get("categoryId"),
+                    "scope_level_id": v.get("levelId"),
                 }
                 for v in data.get("variables", [])
             ],
@@ -340,6 +409,7 @@ class Crawler:
                     "variable_id": v["variableId"],
                     "game_id": game_id,
                     "name": v["name"].strip(),
+                    "archived": bool(v.get("archived")),
                     "seen_at": seen,
                 }
                 for v in data.get("values", [])

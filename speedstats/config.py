@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     # GetSeriesList/GetGameList: about 10 per minute per IP on their own (measured 2026-10-04)
     src_list_window_requests: int = 9
     src_list_window_seconds: float = 60.0
+    # v1 /runs: about 1,000 requests per 4-5 minute window per IP, separate from v2 (measured 2026-12-09)
+    src_v1_window_requests: int = 900
+    src_v1_window_seconds: float = 300.0
     src_max_attempts: int = 20
     src_timeout: float = 60.0
     games_in_flight: int = 48

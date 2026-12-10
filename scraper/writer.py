@@ -38,6 +38,9 @@ SCHEMAS: dict[str, pa.Schema] = {
             ("url", pa.string()),
             ("default_timer", pa.int8()),
             ("seen_at", pa.timestamp("us")),
+            ("load_times", pa.bool_()),
+            ("emulator", pa.int8()),
+            ("valid_timers", pa.int32()),
         ]
     ),
     "raw_categories": pa.schema(
@@ -51,7 +54,13 @@ SCHEMAS: dict[str, pa.Schema] = {
         ]
     ),
     "raw_levels": pa.schema(
-        [("id", pa.string()), ("game_id", pa.string()), ("name", pa.string()), ("seen_at", pa.timestamp("us"))]
+        [
+            ("id", pa.string()),
+            ("game_id", pa.string()),
+            ("name", pa.string()),
+            ("seen_at", pa.timestamp("us")),
+            ("archived", pa.bool_()),
+        ]
     ),
     "raw_variables": pa.schema(
         [
@@ -61,6 +70,11 @@ SCHEMAS: dict[str, pa.Schema] = {
             ("is_subcategory", pa.bool_()),
             ("archived", pa.bool_()),
             ("seen_at", pa.timestamp("us")),
+            ("position", pa.int32()),
+            ("category_scope", pa.int32()),
+            ("level_scope", pa.int32()),
+            ("scope_category_id", pa.string()),
+            ("scope_level_id", pa.string()),
         ]
     ),
     "raw_values": pa.schema(
@@ -70,6 +84,7 @@ SCHEMAS: dict[str, pa.Schema] = {
             ("game_id", pa.string()),
             ("name", pa.string()),
             ("seen_at", pa.timestamp("us")),
+            ("archived", pa.bool_()),
         ]
     ),
     "raw_platforms": pa.schema(
@@ -104,6 +119,9 @@ SCHEMAS: dict[str, pa.Schema] = {
             ("color1_id", pa.string()),
             ("color2_id", pa.string()),
             ("seen_at", pa.timestamp("us")),
+            ("is_guest", pa.bool_()),
+            ("color1", pa.string()),
+            ("color2", pa.string()),
         ]
     ),
     "raw_runs": pa.schema(
@@ -123,6 +141,8 @@ SCHEMAS: dict[str, pa.Schema] = {
             ("date_submitted", pa.int64()),
             ("lb_type", pa.int8()),
             ("page", pa.int32()),
+            ("date_verified", pa.int64()),
+            ("emulated", pa.bool_()),
         ]
     ),
     "crawl_checkpoint": pa.schema(

@@ -10,6 +10,10 @@ else) is handled the same way: wait for the window to end, not an exponential ba
 The list endpoints (GetSeriesList, GetGameList) have a second, much smaller limit of their own: about 10
 requests per minute per IP, shared by both (measured 2026-10-04; Cloudflare error 1015 with Retry-After).
 Each proxy has a separate list budget for those, and a list 429 only pauses list requests on that proxy.
+
+The v1 API (`/api/v1/runs`) has a limit of its own, separate from v2's: about 1,000 requests per 4-5 minute window
+per IP, answered with HTTP 420 (measured 2026-12-09; a repeat block lasts about 5 minutes). Each proxy gets a v1
+budget of 900 per 300 s that v2 requests do not touch, and a 420 pauses only that proxy's v1 requests.
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ log = logging.getLogger("speedstats.proxies")
 WINDOW_MARGIN = 5.0  # seconds added after a window's end before using the proxy again
 UNKNOWN_WINDOW_BACKOFF = 60.0  # a 429 before the window start is known (should not happen)
 LIST = "list"
+V1 = "v1"
 
 
 @dataclass
@@ -38,6 +43,11 @@ class ProxyState:
     list_start: float | None = None
     list_used: int = 0
     list_blocked_until: float = 0.0
+    v1_requests: int = 900
+    v1_seconds: float = 300.0
+    v1_start: float | None = None
+    v1_used: int = 0
+    v1_blocked_until: float = 0.0
     inflight: int = 0
     window_start: float | None = None  # monotonic time of the first request of the current window
     window_used: int = 0
@@ -54,8 +64,15 @@ class ProxyState:
     def window_end(self) -> float | None:
         return None if self.window_start is None else self.window_start + self.window_seconds + WINDOW_MARGIN
 
+    def used(self, kind: str) -> int:
+        """Requests spent in the current window of the budget a request of this kind draws on."""
+        return self.v1_used if kind == V1 else self.list_used if kind == LIST else self.window_used
+
     def list_end(self) -> float | None:
         return None if self.list_start is None else self.list_start + self.list_seconds + 1.0
+
+    def v1_end(self) -> float | None:
+        return None if self.v1_start is None else self.v1_start + self.v1_seconds + 1.0
 
     def refresh(self, now: float) -> None:
         """Start a new window once the current one has expired."""
@@ -67,17 +84,30 @@ class ProxyState:
         if end is not None and now >= end:
             self.list_start = None
             self.list_used = 0
+        end = self.v1_end()
+        if end is not None and now >= end:
+            self.v1_start = None
+            self.v1_used = 0
 
     def ready(self, now: float, kind: str = "") -> bool:
         self.refresh(now)
+        if self.inflight >= self.limit or self.available_at > now:
+            return False
+        if kind == V1:
+            return self.v1_used < self.v1_requests and self.v1_blocked_until <= now
         if kind == LIST and (self.list_used >= self.list_requests or self.list_blocked_until > now):
             return False
-        return self.inflight < self.limit and self.available_at <= now and self.window_used < self.window_requests
+        return self.window_used < self.window_requests
 
     def next_ready_at(self, now: float, kind: str = "") -> float | None:
         """When this proxy could next accept a request, ignoring concurrency."""
         self.refresh(now)
         candidates = [self.available_at]
+        if kind == V1:
+            candidates.append(self.v1_blocked_until)
+            if self.v1_used >= self.v1_requests and (end := self.v1_end()) is not None:
+                candidates.append(end)
+            return max(candidates)
         if self.window_used >= self.window_requests and (end := self.window_end()) is not None:
             candidates.append(end)
         if kind == LIST:
@@ -87,6 +117,13 @@ class ProxyState:
         return max(candidates)
 
     def take(self, now: float, kind: str = "") -> None:
+        if kind == V1:
+            if self.v1_start is None:
+                self.v1_start = now
+            self.v1_used += 1
+            self.inflight += 1
+            self.requests += 1
+            return
         if self.window_start is None:
             self.window_start = now
             self.windows += 1
@@ -114,17 +151,20 @@ class ProxyPool:
         direct_limit: int = 4,
         list_requests: int = 9,
         list_seconds: float = 60.0,
+        v1_requests: int = 900,
+        v1_seconds: float = 300.0,
     ) -> ProxyPool:
+        budgets = {
+            "window_requests": window_requests,
+            "window_seconds": window_seconds,
+            "list_requests": list_requests,
+            "list_seconds": list_seconds,
+            "v1_requests": v1_requests,
+            "v1_seconds": v1_seconds,
+        }
         if not apps:
-            return cls(
-                [ProxyState("", direct_limit, window_requests, window_seconds, "direct", list_requests, list_seconds)]
-            )
-        return cls(
-            [
-                ProxyState(app, per_proxy, window_requests, window_seconds, f"proxy-{i}", list_requests, list_seconds)
-                for i, app in enumerate(apps, start=1)
-            ]
-        )
+            return cls([ProxyState("", direct_limit, label="direct", **budgets)])
+        return cls([ProxyState(app, per_proxy, label=f"proxy-{i}", **budgets) for i, app in enumerate(apps, start=1)])
 
     def redact(self, text: str) -> str:
         """Replace proxy hostnames in `text` (e.g. from an httpx error) with their labels."""
@@ -149,7 +189,7 @@ class ProxyPool:
                 now = time.monotonic()
                 ready = [p for p in self.proxies if p.ready(now, kind)]
                 if ready:
-                    chosen = min(ready, key=lambda p: (p.inflight, p.list_used if kind == LIST else 0, p.window_used))
+                    chosen = min(ready, key=lambda p: (p.inflight, p.used(kind)))
                     chosen.take(now, kind)
                     return chosen
                 waits = [t - now for p in self.proxies if (t := p.next_ready_at(now, kind)) is not None and t > now]
@@ -171,6 +211,12 @@ class ProxyPool:
         """The server says the budget is gone: park the proxy until its window ends (rejections cost nothing).
         A list 429 only pauses that proxy's list requests."""
         now = time.monotonic()
+        if kind == V1:
+            proxy.rate_limited += 1
+            if proxy.v1_blocked_until <= now:
+                proxy.v1_blocked_until = now + (retry_after or proxy.v1_seconds) + 1.0
+                log.info("%s v1 requests paused for %.0fs", proxy.label, proxy.v1_blocked_until - now)
+            return
         if kind == LIST:
             proxy.rate_limited += 1
             if proxy.list_blocked_until <= now:
