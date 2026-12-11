@@ -99,12 +99,24 @@ def test_player_mapping():
     assert map_player({**USER, "location": {"country": {"code": "jp"}}})["area_id"] == "jp"
     g = map_player({"rel": "guest", "name": "Pika"})
     assert g["id"] == "guest:Pika" and g["is_guest"] is True and g["name"] == "Pika"
+    for located in ("[gb/sct]N/A", "[aq]N/A", "[]N/A"):  # v1 prefixes the guest's location; v2 does not
+        assert map_player({"rel": "guest", "name": located}) == {"id": "guest:N/A", "name": "N/A", "is_guest": True}
+    assert map_player({"rel": "guest", "name": "[TAS] bot"})["name"] == "[TAS] bot"
+    assert map_run(run(1, players=({"rel": "guest", "name": "[us/ca]Pika"},)))["player_ids"] == ["guest:Pika"]
 
 
 async def test_small_game_is_paged_in_one_scope():
     fake, client, v1 = make_v1([run(i) for i in range(450)])
     got = await v1.fetch("g", 450, {})
     assert len(got.runs) == 450 and got.fallback == [] and got.requests == 3 and fake.requests == 3
+    await client.aclose()
+
+
+async def test_archived_category_makes_a_whole_game_fetch_partial():
+    _, client, v1 = make_v1([run(i) for i in range(50)])
+    data = {"categories": [{"id": "c"}, {"id": "gone", "archived": True}]}
+    assert (await v1.fetch("g", 80, data)).partial  # runCount counts runs v1 cannot list
+    assert not (await v1.fetch("g", 50, {"categories": [{"id": "c"}]})).partial
     await client.aclose()
 
 
