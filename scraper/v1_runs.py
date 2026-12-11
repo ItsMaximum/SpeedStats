@@ -7,16 +7,19 @@ Measured facts this relies on (2026-12-09):
 * v1 rejects `offset + max` above 10,000, and the natural order cannot be reversed to read from the other end. A
   scope with 10,000 runs or more is therefore split with filters: by category, then by level. A (category, level)
   that is still too big is left to the v2 board endpoint.
-* A game's v2 `runCount` equals the number of verified runs v1 lists for the whole game, which the crawler uses to
-  check that nothing was missed. That includes runs in archived categories and levels (scoring drops them); the
-  category filter refuses an archived category (404) though, so a split game cannot be counted in full then.
+* A game's v2 `runCount` is usually the number of verified runs v1 lists for the whole game, which the crawler uses
+  to check that nothing was missed. It also counts runs v1 cannot list: runs in archived categories (the category
+  filter refuses them with 404, and the whole-game list has only some of them), and on some games runs that no board
+  shows at all (v2's boards come up as short as v1). A shortfall on a game with an archived category is accepted.
 * v1 lists runs whose players were deleted or banned (empty player list); v2's boards hide them, so we do too.
+* v1 prefixes a guest's name with the guest's location ("[gb/sct]N/A", "[]N/A" without one); v2 does not.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -34,7 +37,7 @@ class GameRuns:
     runs: dict[str, dict[str, Any]] = field(default_factory=dict)  # v1 run id -> run, first seen wins
     fallback: list[tuple[str, str | None]] = field(default_factory=list)  # (category, level) boards for the v2 endpoint
     requests: int = 0
-    partial: bool = False  # split by category with an archived category left out, so runs.count < runCount is normal
+    partial: bool = False  # archived categories are unlistable in v1, so fewer runs than runCount is normal
 
     def add(self, runs: list[dict[str, Any]]) -> None:
         for run in runs:
@@ -68,14 +71,14 @@ class V1Runs:
     async def fetch(self, game_id: str, run_count: int | None, data: dict[str, Any]) -> GameRuns:
         """All verified runs of the game. `data` is its v2 GetGameData, used to split a game with 10,000+ runs."""
         out = GameRuns()
+        categories = [c for c in data.get("categories", []) if not c.get("archived")]
+        out.partial = len(categories) < len(data.get("categories", []))
         if run_count is None or run_count <= WINDOW:
             runs, walled = await self._page(game_id, {}, out)
             if not walled:
                 out.add(runs)
                 return out
             log.info("game %s: 10,000+ runs, splitting by category", game_id)
-        categories = [c for c in data.get("categories", []) if not c.get("archived")]
-        out.partial = len(categories) < len(data.get("categories", []))
         levels = [lv["id"] for lv in data.get("levels", [])]  # archived levels still answer, with their runs
 
         async def level(category_id: str, level_id: str) -> None:
@@ -98,9 +101,16 @@ class V1Runs:
         return out
 
 
+GUEST_LOCATION = re.compile(r"^\[(?:[a-z]{2}(?:/[a-z0-9]+)?)?\]")
+
+
+def guest_name(player: dict[str, Any]) -> str:
+    return GUEST_LOCATION.sub("", player["name"]).strip()
+
+
 def player_key(player: dict[str, Any]) -> str:
     """Users have an id; guests only a name, which also identifies them (they never earn points)."""
-    return f"guest:{player['name']}" if player.get("rel") == "guest" else player["id"]
+    return f"guest:{guest_name(player)}" if player.get("rel") == "guest" else player["id"]
 
 
 def run_players(run: dict[str, Any]) -> list[dict[str, Any]]:
@@ -142,7 +152,7 @@ def map_run(run: dict[str, Any]) -> dict[str, Any] | None:
 def map_player(player: dict[str, Any]) -> dict[str, Any]:
     """A v1 player as a raw_players row. Location is country or region only; names colours are dark-mode hex."""
     if player.get("rel") == "guest":
-        return {"id": player_key(player), "name": player["name"].strip(), "is_guest": True}
+        return {"id": player_key(player), "name": guest_name(player), "is_guest": True}
     location = player.get("location") or {}
     area = (location.get("region") or location.get("country") or {}).get("code")
     style = player.get("name-style") or {}

@@ -117,6 +117,14 @@ def test_orphaned_runs_are_dropped(con):
     assert kept(con) == {"real"}
 
 
+@pytest.mark.parametrize("emulator, shown", [(-1, False), (0, False), (1, True)])
+def test_emulated_runs_follow_the_games_emulator_setting(con, emulator, shown):
+    game(con, emulator=emulator)  # 0: v2's boards hide emulated runs unless asked (Mario Party 3)
+    add_run(con, "real")
+    add_run(con, "emulated", emulated=True)
+    assert kept(con) == ({"real", "emulated"} if shown else {"real"})
+
+
 def test_a_real_time_only_run_on_a_with_loads_game_is_the_with_loads_time(con):
     game(con, default_timer=1, load_times=True, valid_timers=3)
     add_run(con, "rta_only", time=100.0)

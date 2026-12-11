@@ -87,8 +87,8 @@ WHERE NOT EXISTS (
 -- Archived categories and levels have no leaderboard on the site, so their runs do not count.
 -- v1 cannot tell a run's time entered as the primary one from the same time entered as "with loads". On a game that
 -- times with loads by default, a v1 run with only a real time counts as the with-loads time (as v2 files most of them).
--- v1 also lists runs that v2 leaves off every board as orphaned: emulated runs on a game that bans emulators, and
--- runs with no time of a kind the game accepts.
+-- v1 also lists runs that v2 leaves off its boards: emulated runs on a game that bans emulators (emulator -1) or hides
+-- them unless asked (emulator 0), and runs with no time of a kind the game accepts.
 CREATE OR REPLACE TEMP TABLE runs_d AS
 SELECT * EXCLUDE (swap, emulator, valid_timers) REPLACE (
     CASE WHEN swap THEN NULL ELSE time END AS time,
@@ -103,7 +103,7 @@ FROM (
                FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) AS rn FROM raw_games)
                WHERE rn = 1) g ON g.id = r.game_id
 )
-WHERE NOT (lb_type = 3 AND coalesce(emulated, false) AND emulator = -1)
+WHERE NOT (lb_type = 3 AND coalesce(emulated, false) AND emulator IN (-1, 0))
   AND NOT (lb_type = 3 AND valid_timers IS NOT NULL AND NOT (
         (CASE WHEN swap THEN false ELSE time IS NOT NULL END AND valid_timers & 1 > 0)
         OR ((CASE WHEN swap THEN time ELSE time_with_loads END) IS NOT NULL AND valid_timers & 2 > 0)

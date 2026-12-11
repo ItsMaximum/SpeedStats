@@ -131,10 +131,12 @@ Differences accepted when runs moved to v1: city-level locations are not crawled
 leaderboard name with two or more subcategory values follow the variables' order on speedrun.com, not v2's order.
 Runs v1 lists without players are skipped, as v2 never showed them. v1 also lists runs that v2's boards leave out, which
 `normalize.sql` drops from v1 runs: those missing a live value of a subcategory variable that applies to their category
-(no value, or an archived one), emulated runs on a game that bans emulators, and runs with no time the game accepts.
-Known residual differences: v1 cannot say whether a run with only a real time is stored as "time" or "time with loads"
-(a game that times with loads); `normalize.sql` guesses from the game's default timer, which can change whether such a
-run sorts last on its board; and a guest listed among registered players can come in a different position.
+(no value, or an archived one), emulated runs on a game that bans emulators or hides them by default (emulator -1 or
+0), and runs with no time the game accepts. v1 prefixes guest names with the guest's location (`[gb/sct]`, `[]`),
+which the crawler strips. Known residual differences: v1 cannot say whether a run with only a real time is stored as
+"time" or "time with loads" (a game that times with loads); `normalize.sql` guesses from the game's default timer,
+which can change whether such a run sorts last on its board; a guest listed among registered players can come in a
+different position; and a few guests have another name on v2 than on v1 (v1 gives no guest id to match them by).
 
 `python -m scraper dry-run` (the `dry_run` input of the Weekly scrape workflow) crawls everything through v1,
 crawls a stratified sample of games through both v1 and v2 at the same time, and requires that every run, player and
