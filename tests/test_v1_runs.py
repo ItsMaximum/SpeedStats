@@ -108,7 +108,7 @@ def test_player_mapping():
 async def test_small_game_is_paged_in_one_scope():
     fake, client, v1 = make_v1([run(i) for i in range(450)])
     got = await v1.fetch("g", 450, {})
-    assert len(got.runs) == 450 and got.fallback == [] and got.requests == 3 and fake.requests == 3
+    assert len(got.runs) == 450 and got.fallback == [] and fake.requests == 3
     await client.aclose()
 
 

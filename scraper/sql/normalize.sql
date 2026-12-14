@@ -1,86 +1,83 @@
--- Raw crawl tables -> intermediate tables (see intermediate_schema.sql), reproducing SpeedStats-V3/scraperuns.py:
--- getGroupName() builds the leaderboard name, Run.getTime() picks the time, guests are 38-character ids.
+-- Raw crawl tables -> the tables score.sql reads (listed at its top), reproducing SpeedStats-V3/scraperuns.py:
+-- getGroupName() builds the leaderboard name, Run.getTime() picks the time.
 -- Lookup tables may hold duplicates from re-fetches; the latest seen_at wins.
 
 CREATE OR REPLACE TABLE games_d AS
-SELECT id, name, url, default_timer
-FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) AS rn FROM raw_games) WHERE rn = 1;
+SELECT id, name, url, default_timer, load_times, emulator, valid_timers FROM raw_games
+QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) = 1;
 
 CREATE OR REPLACE TABLE series_d AS
-SELECT id, name, url
-FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) AS rn FROM raw_series) WHERE rn = 1;
+SELECT id, name, url FROM raw_series
+QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) = 1;
 
 CREATE OR REPLACE TABLE game_series_d AS
 SELECT DISTINCT game_id, series_id FROM raw_game_series;
 
 CREATE OR REPLACE TABLE platforms_d AS
-SELECT id, name, url
-FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) AS rn FROM raw_platforms) WHERE rn = 1;
+SELECT id, name, url FROM raw_platforms
+QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) = 1;
 
 CREATE OR REPLACE TABLE areas_d AS
-SELECT id, name, full_name, lb_name, lb_flag, parent_id
-FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) AS rn FROM raw_areas) WHERE rn = 1;
+SELECT id, name, full_name, lb_name, lb_flag, parent_id FROM raw_areas
+QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) = 1;
 
 CREATE OR REPLACE TEMP TABLE colors_d AS
-SELECT id, dark
-FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) AS rn FROM raw_colors) WHERE rn = 1;
+SELECT id, dark FROM raw_colors
+QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) = 1;
 
--- name colours as speedrun.com shows them in dark mode; two colours mean a gradient
+-- name colours as speedrun.com shows them in dark mode (v1 gives hex, v2 colour ids); two colours mean a gradient
 CREATE OR REPLACE TABLE players_d AS
+WITH p AS (
+    SELECT * FROM raw_players QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) = 1
+)
 SELECT p.id, p.name, p.url, p.area_id,
        nullif(split_part(p.area_id, '/', 1), '') AS country,
        a.lb_flag                                  AS flag,
        coalesce(p.color1, c1.dark)                AS color1,
        coalesce(p.color2, c2.dark)                AS color2,
        coalesce(p.is_guest, length(p.id) = 38)    AS is_guest
-FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) AS rn FROM raw_players) p
+FROM p
 LEFT JOIN areas_d a ON a.id = p.area_id
 LEFT JOIN colors_d c1 ON c1.id = p.color1_id
-LEFT JOIN colors_d c2 ON c2.id = p.color2_id
-WHERE rn = 1;
+LEFT JOIN colors_d c2 ON c2.id = p.color2_id;
 
--- categories / levels / subcategory values, latest per id
 CREATE OR REPLACE TEMP TABLE categories_d AS
-SELECT id, game_id, name, time_direction, coalesce(archived, false) AS archived
-FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) AS rn FROM raw_categories) WHERE rn = 1;
+SELECT id, game_id, name, time_direction, archived FROM raw_categories
+QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) = 1;
 
 CREATE OR REPLACE TEMP TABLE levels_d AS
-SELECT id, name, coalesce(archived, false) AS archived
-FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) AS rn FROM raw_levels) WHERE rn = 1;
+SELECT id, name, archived FROM raw_levels
+QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) = 1;
+
+CREATE OR REPLACE TEMP TABLE variables_d AS
+SELECT * FROM raw_variables
+QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) = 1;
+
+CREATE OR REPLACE TEMP TABLE values_d AS
+SELECT * FROM raw_values
+QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) = 1;
 
 -- only values of variables that are subcategories and not archived take part in the leaderboard name
 CREATE OR REPLACE TEMP TABLE subcat_values AS
 SELECT v.id, v.name, var.position
-FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) AS rn FROM raw_values) v
-JOIN (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) AS rn FROM raw_variables) var
-  ON var.id = v.variable_id AND var.rn = 1
-WHERE v.rn = 1 AND var.is_subcategory AND NOT var.archived;
+FROM values_d v JOIN variables_d var ON var.id = v.variable_id
+WHERE var.is_subcategory AND NOT var.archived;
 
 -- A board exists for each combination of the live values of the subcategory variables that apply to a category, so
 -- v2 shows no run that lacks one of those (no value, or a value since archived). v1 lists such runs anyway.
--- Crawls without scope information (category_scope NULL) are left alone.
-CREATE OR REPLACE TEMP TABLE subcat_vars AS
-SELECT id, game_id, category_scope, level_scope, scope_category_id, scope_level_id
-FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) AS rn FROM raw_variables)
-WHERE rn = 1 AND is_subcategory AND NOT coalesce(archived, false) AND category_scope IS NOT NULL;
-
-CREATE OR REPLACE TEMP TABLE live_values AS
-SELECT id, variable_id
-FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) AS rn FROM raw_values)
-WHERE rn = 1 AND NOT coalesce(archived, false);
-
 CREATE OR REPLACE TEMP TABLE unboarded_runs AS
 SELECT DISTINCT r.run_id
 FROM raw_runs r
-JOIN subcat_vars sv
-  ON sv.game_id = r.game_id
+JOIN variables_d sv
+  ON sv.game_id = r.game_id AND sv.is_subcategory AND NOT sv.archived
  AND (sv.category_scope = -1 OR sv.scope_category_id = r.category_id)
  AND (sv.level_scope = -2
       OR (sv.level_scope = 0 AND r.level_id IS NULL)
       OR (sv.level_scope = -1 AND r.level_id IS NOT NULL)
       OR (sv.level_scope = 1 AND sv.scope_level_id = r.level_id))
 WHERE NOT EXISTS (
-    SELECT 1 FROM live_values lv WHERE lv.variable_id = sv.id AND list_contains(coalesce(r.value_ids, []), lv.id)
+    SELECT 1 FROM values_d lv
+    WHERE lv.variable_id = sv.id AND NOT lv.archived AND list_contains(coalesce(r.value_ids, []), lv.id)
 );
 
 -- runs of games that finished cleanly; a run seen on two pages (board shifted mid-crawl) is kept once.
@@ -99,9 +96,7 @@ FROM (
            r.lb_type = 3 AND g.default_timer = 1 AND coalesce(g.load_times, false)
            AND r.time IS NOT NULL AND r.time_with_loads IS NULL AND r.igt IS NULL AS swap
     FROM raw_runs r
-    LEFT JOIN (SELECT id, default_timer, load_times, emulator, valid_timers
-               FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY seen_at DESC) AS rn FROM raw_games)
-               WHERE rn = 1) g ON g.id = r.game_id
+    LEFT JOIN games_d g ON g.id = r.game_id
 )
 WHERE NOT (lb_type = 3 AND coalesce(emulated, false) AND emulator IN (-1, 0))
   AND NOT (lb_type = 3 AND valid_timers IS NOT NULL AND NOT (

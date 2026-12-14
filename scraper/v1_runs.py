@@ -36,7 +36,6 @@ LB_TYPE_V1 = 3
 class GameRuns:
     runs: dict[str, dict[str, Any]] = field(default_factory=dict)  # v1 run id -> run, first seen wins
     fallback: list[tuple[str, str | None]] = field(default_factory=list)  # (category, level) boards for the v2 endpoint
-    requests: int = 0
     partial: bool = False  # archived categories are unlistable in v1, so fewer runs than runCount is normal
 
     def add(self, runs: list[dict[str, Any]]) -> None:
@@ -48,7 +47,7 @@ class V1Runs:
     def __init__(self, client: SrcClient):
         self.client = client
 
-    async def _page(self, game_id: str, scope: dict[str, str], out: GameRuns) -> tuple[list[dict[str, Any]], bool]:
+    async def _page(self, game_id: str, scope: dict[str, str]) -> tuple[list[dict[str, Any]], bool]:
         """Every run of a scope in natural order; the flag is True when the 10,000 run window ran out first."""
         runs: list[dict[str, Any]] = []
         for offset in range(0, WINDOW, PAGE):
@@ -62,7 +61,6 @@ class V1Runs:
                 **scope,
             }
             data = (await self.client.request_v1("runs", params))["data"]
-            out.requests += 1
             runs += data
             if len(data) < PAGE:
                 return runs, False
@@ -74,7 +72,7 @@ class V1Runs:
         categories = [c for c in data.get("categories", []) if not c.get("archived")]
         out.partial = len(categories) < len(data.get("categories", []))
         if run_count is None or run_count <= WINDOW:
-            runs, walled = await self._page(game_id, {}, out)
+            runs, walled = await self._page(game_id, {})
             if not walled:
                 out.add(runs)
                 return out
@@ -82,14 +80,14 @@ class V1Runs:
         levels = [lv["id"] for lv in data.get("levels", [])]  # archived levels still answer, with their runs
 
         async def level(category_id: str, level_id: str) -> None:
-            runs, walled = await self._page(game_id, {"category": category_id, "level": level_id}, out)
+            runs, walled = await self._page(game_id, {"category": category_id, "level": level_id})
             if walled:
                 out.fallback.append((category_id, level_id))
             else:
                 out.add(runs)
 
         async def category(c: dict[str, Any]) -> None:
-            runs, walled = await self._page(game_id, {"category": c["id"]}, out)
+            runs, walled = await self._page(game_id, {"category": c["id"]})
             if not walled:
                 out.add(runs)
             elif c.get("isPerLevel") and levels:
@@ -119,7 +117,7 @@ def run_players(run: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def map_run(run: dict[str, Any]) -> dict[str, Any] | None:
-    """A v1 run as a raw_runs row (without ord and page), with v2's meaning for the three times.
+    """A v1 run as a raw_runs row (without ord), with v2's meaning for the three times.
 
     v2's `time` is the load-removed time when there is one, otherwise the real-time time; `timeWithLoads` is the
     real-time time only when a load-removed time exists; v1 reports 0 for a time that is absent."""

@@ -1,4 +1,4 @@
-"""The crawl: series list -> series games -> all games -> per game: data + every leaderboard page.
+"""The crawl: series list -> series games -> all games -> per game: its data (v2) and its runs (v1, see v1_runs.py).
 
 Everything is appended to the crawl database as it arrives (bounded memory); progress is checkpointed per game
 so a crashed or cancelled crawl resumes where it stopped.
@@ -19,7 +19,7 @@ from scraper.writer import DbWriter, now
 log = logging.getLogger("speedstats.crawl")
 
 STAGES = ["", "static", "series_listed", "series_games_listed", "games_listed", "games_crawled"]
-LEADERBOARD_TYPE = 2  # recorded on raw_runs; 2 = GetGameLeaderboard2
+LB_TYPE_V2 = 2  # raw_runs.lb_type of runs from GetGameLeaderboard2
 # Series whose v2 GetGameList(seriesId) is incomplete (Harry Potter: 4 of 39 games); use the v1 API for these.
 V1_SERIES = {"15ndxp7r"}
 
@@ -32,13 +32,6 @@ class CrawlConfig:
     only_series: str | None = None
     only_games: list[str] | None = None
     runs_source: str = "v1"  # "v1": runs through the v1 API; "v2": every board through GetGameLeaderboard2
-
-
-@dataclass
-class GameResult:
-    categories: int = 0
-    pages: int = 0
-    runs: int = 0
 
 
 def flag_of(area: dict[str, Any]) -> str:
@@ -246,45 +239,36 @@ class Crawler:
 
     async def crawl_game(self, game_id: str) -> None:
         async with self.game_sem:
-            result = GameResult()
             try:
                 data = await self.client.get_game_data(game_id)
             except NotFound:
-                await self._checkpoint(game_id, "skipped", result, "not found")
+                await self._checkpoint(game_id, "skipped", 0, "not found")
                 return
             except CrawlError as e:
-                await self._checkpoint(game_id, "error", result, self.client.pool.redact(str(e)))
+                await self._checkpoint(game_id, "error", 0, self.client.pool.redact(str(e)))
                 return
             try:
                 await self._put_game_data(game_id, data)
-                result.categories = sum(
-                    1
-                    for c in data.get("categories", [])
-                    if c["id"] not in self.cfg.excluded_categories and not c.get("archived")
-                )
                 if self.cfg.runs_source == "v1":
                     outcomes = await self._runs_from_v1(game_id, data)
                 else:
                     outcomes = await self._v2_boards(game_id, data)
             except Exception as e:  # malformed payload etc.
-                await self._checkpoint(game_id, "error", result, self.client.pool.redact(f"{type(e).__name__}: {e}"))
+                await self._checkpoint(game_id, "error", 0, self.client.pool.redact(f"{type(e).__name__}: {e}"))
                 return
             errors = [o for o in outcomes if isinstance(o, BaseException)]
-            for o in outcomes:
-                if isinstance(o, tuple):
-                    result.pages += o[0]
-                    result.runs += o[1]
+            runs = sum(o for o in outcomes if isinstance(o, int))
             if errors:
                 detail = self.client.pool.redact(f"{type(errors[0]).__name__}: {errors[0]}")
-                await self._checkpoint(game_id, "error", result, detail)
+                await self._checkpoint(game_id, "error", runs, detail)
             else:
-                await self._checkpoint(game_id, "done", result)
+                await self._checkpoint(game_id, "done", runs)
             self._progress("games")
 
     async def _v2_boards(
         self, game_id: str, data: dict[str, Any], only: list[tuple[str, str | None]] | None = None
-    ) -> list[tuple[int, int] | BaseException]:
-        """The runs of every board (or just `only`) through GetGameLeaderboard2."""
+    ) -> list[int | BaseException]:
+        """The runs of every board (or just `only`) through GetGameLeaderboard2: a run count or error per board."""
         if only is None:
             # archived categories and levels have no leaderboard (400 "not a leaderboard of this game")
             categories = [c for c in data.get("categories", []) if not c.get("archived")]
@@ -293,7 +277,7 @@ class Crawler:
         boards = [(c, lv) for c, lv in only if c not in self.cfg.excluded_categories]
         return await asyncio.gather(*(self.crawl_category(game_id, c, lv) for c, lv in boards), return_exceptions=True)
 
-    async def _runs_from_v1(self, game_id: str, data: dict[str, Any]) -> list[tuple[int, int] | BaseException]:
+    async def _runs_from_v1(self, game_id: str, data: dict[str, Any]) -> list[int | BaseException]:
         """All verified runs of the game through v1; the game's v2 runCount checks that none were missed.
 
         Boards v1 cannot deliver (10,000+ runs in one category and level), and whole games it fails on or comes up
@@ -309,7 +293,6 @@ class Crawler:
                 if expected - len(got.runs) > tolerance:
                     log.info("game %s: v1 returned %d of %d runs, fetching again", game_id, len(got.runs), expected)
                     again = await self.v1.fetch(game_id, expected, data)
-                    again.requests += got.requests
                     got = again if len(again.runs) >= len(got.runs) else got
                     if expected - len(got.runs) > tolerance:
                         raise CrawlError(f"v1 returned {len(got.runs)} of {expected} runs")
@@ -323,14 +306,14 @@ class Crawler:
             row = map_run(run)
             if row is None or row["category_id"] in self.cfg.excluded_categories:
                 continue
-            row.update(ord=self.writer.next_ord(), page=0)
+            row["ord"] = self.writer.next_ord()
             rows.append(row)
             for player in run_players(run):
                 players.setdefault(player_key(player), player)
         seen = now()
         await self.writer.put("raw_players", [{**map_player(p), "seen_at": seen} for p in players.values()])
         await self.writer.put("raw_runs", rows)
-        outcomes: list[tuple[int, int] | BaseException] = [(got.requests, len(rows))]
+        outcomes: list[int | BaseException] = [len(rows)]
         if got.fallback:
             log.info("game %s: %d board(s) with 10,000+ runs through v2", game_id, len(got.fallback))
             outcomes += await self._v2_boards(game_id, data, got.fallback)
@@ -423,18 +406,17 @@ class Crawler:
             ],
         )
 
-    async def crawl_category(self, game_id: str, category_id: str, level_id: str | None = None) -> tuple[int, int]:
-        lb_type = LEADERBOARD_TYPE
+    async def crawl_category(self, game_id: str, category_id: str, level_id: str | None = None) -> int:
         first = await self.client.get_leaderboard(game_id, category_id, 1, level_id)
-        runs = await self._put_page(first, lb_type, 1, level_id)
+        runs = await self._put_page(first, level_id)
         rest = await asyncio.gather(
             *(self.client.get_leaderboard(game_id, category_id, p, level_id) for p in range(2, first.pages + 1))
         )
-        for p, page in enumerate(rest, start=2):
-            runs += await self._put_page(page, lb_type, p, level_id)
-        return max(first.pages, 1), runs
+        for page in rest:
+            runs += await self._put_page(page, level_id)
+        return runs
 
-    async def _put_page(self, page: LeaderboardPage, lb_type: int, page_no: int, level_id: str | None = None) -> int:
+    async def _put_page(self, page: LeaderboardPage, level_id: str | None = None) -> int:
         seen = now()
         await self.writer.put(
             "raw_players",
@@ -466,15 +448,14 @@ class Crawler:
                 "igt": as_seconds(r.get("igt")),
                 "date": as_epoch(r.get("performedAt")),
                 "date_submitted": as_epoch(r.get("submittedAt")),
-                "lb_type": lb_type,
-                "page": page_no,
+                "lb_type": LB_TYPE_V2,
             }
             for r in page.runs
         ]
         await self.writer.put("raw_runs", rows)
         return len(rows)
 
-    async def _checkpoint(self, game_id: str, status: str, result: GameResult, error: str | None = None) -> None:
+    async def _checkpoint(self, game_id: str, status: str, runs: int, error: str | None = None) -> None:
         if error:
             log.warning("game %s %s: %s", game_id, status, error)
         await self.writer.put(
@@ -483,9 +464,7 @@ class Crawler:
                 {
                     "game_id": game_id,
                     "status": status,
-                    "categories": result.categories,
-                    "pages": result.pages,
-                    "runs": result.runs,
+                    "runs": runs,
                     "error": error,
                     "finished_at": now(),
                 }

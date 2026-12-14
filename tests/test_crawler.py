@@ -148,8 +148,7 @@ async def test_writer_commits_in_fifo_order_and_resumes_ord(tmp_path):
                 "igt": None,
                 "date": 0,
                 "date_submitted": None,
-                "lb_type": 1,
-                "page": 1,
+                "lb_type": 2,
             }
             for o in ords
         ],
@@ -160,8 +159,6 @@ async def test_writer_commits_in_fifo_order_and_resumes_ord(tmp_path):
             {
                 "game_id": "g",
                 "status": "done",
-                "categories": 1,
-                "pages": 1,
                 "runs": 3,
                 "error": None,
                 "finished_at": __import__("datetime").datetime(2026, 1, 1),
@@ -178,8 +175,6 @@ async def test_writer_commits_in_fifo_order_and_resumes_ord(tmp_path):
             {
                 "game_id": "g",
                 "status": "error",
-                "categories": 0,
-                "pages": 0,
                 "runs": 0,
                 "error": "boom",
                 "finished_at": __import__("datetime").datetime(2026, 1, 2),
@@ -209,7 +204,7 @@ async def test_burst_of_429s_is_one_event():
 
 async def test_window_budget_parks_a_proxy_until_its_window_ends(monkeypatch):
     """500 per 20 min per IP, window anchored at the first request: after the budget is spent the proxy waits
-    until window_start + window_seconds (+ margin), then gets a fresh budget."""
+    until the window's start + its length (+ margin), then gets a fresh budget."""
     import scraper.proxy_pool as pp
 
     monkeypatch.setattr(pp, "WINDOW_MARGIN", 0.0)
@@ -218,10 +213,10 @@ async def test_window_budget_parks_a_proxy_until_its_window_ends(monkeypatch):
     t0 = asyncio.get_running_loop().time()
     for _ in range(3):
         await pool.release(await pool.acquire())
-    assert p.window_used == 3 and p.windows == 1
+    assert p.v2.used == 3 and p.windows == 1
     fourth = await pool.acquire()  # blocks until the 0.3 s window has passed
     waited = asyncio.get_running_loop().time() - t0
-    assert fourth is p and waited >= 0.3 and p.windows == 2 and p.window_used == 1
+    assert fourth is p and waited >= 0.3 and p.windows == 2 and p.v2.used == 1
     await pool.release(fourth)
 
 
@@ -234,12 +229,12 @@ async def test_429_waits_for_the_window_not_exponentially(monkeypatch):
     p.take(asyncio.get_running_loop().time())  # window starts now
     import time
 
-    p.window_start = time.monotonic() - 40  # pretend 40 s of the window have passed
+    p.v2.start = time.monotonic() - 40  # pretend 40 s of the window have passed
     await pool.rate_limited(p)
     await pool.rate_limited(p)  # a second 429 while parked changes nothing
     remaining = p.available_at - time.monotonic()
     assert 55 <= remaining <= 60.5  # the rest of the 100 s window, not 60 * 2**strikes
-    assert p.window_used == 500 and p.rate_limited == 2
+    assert p.v2.used == 500 and p.rate_limited == 2
 
 
 async def test_pool_waits_for_capacity():
@@ -263,7 +258,7 @@ async def test_proxy_names_never_appear_in_logs_or_errors(caplog, monkeypatch):
         return httpx.Response(429)
 
     client, pool = make_client(handler, ["secret-app-name"], max_attempts=2)
-    pool.proxies[0].window_seconds = 0.01
+    pool.proxies[0].v2.seconds = 0.01
     with caplog.at_level(logging.DEBUG):
         with pytest.raises(CrawlError) as err:
             await client.request("GetStaticData")
@@ -356,7 +351,7 @@ async def test_crawls_a_game_in_the_current_v2_format(tmp_path):
         ("lr", "l2", 5.0, None, None),
         ("r1", None, 61.5, 1776488611, 1776488997),
     ]
-    assert con.execute("SELECT status, pages, runs FROM crawl_checkpoint").fetchone() == ("done", 4, 2)
+    assert con.execute("SELECT status, runs FROM crawl_checkpoint").fetchone() == ("done", 2)
     await writer.close()
     await client.aclose()
 
@@ -413,7 +408,7 @@ async def test_v1_budget_is_separate_from_the_v2_budget(monkeypatch):
     for _ in range(2):
         await pool.release(await pool.acquire(V1))
     assert not proxy.ready(clock[0], V1) and proxy.ready(clock[0])  # v1 spent, v2 untouched
-    assert proxy.window_used == 0
+    assert proxy.v2.used == 0
     for _ in range(3):
         await pool.release(await pool.acquire())
     assert not proxy.ready(clock[0]) and not proxy.ready(clock[0], V1)
@@ -445,38 +440,29 @@ async def test_v1_request_retries_after_420_on_another_proxy():
     out = await client.request_v1("runs", {"game": "g"})
     assert out["data"] == []
     bad = next(p for p in pool.proxies if p.app == "bad")
-    assert bad.rate_limited == 1 and bad.v1_blocked_until > 0
+    assert bad.rate_limited == 1 and bad.v1.blocked_until > 0
     await client.aclose()
 
 
-def test_fresh_crawl_removes_stale_crawls_but_keeps_the_live_one(tmp_path):
-    from scraper.__main__ import _remove_stale_crawls
+def test_old_crawls_are_removed_but_the_live_one_is_kept(tmp_path):
+    from scraper.publish import remove_old_crawls
     from speedstats import paths
 
     for version in ("20261122T061841Z", "20261129T061940Z", "20261206T061902Z"):
         paths.crawl_path(tmp_path, version).write_bytes(b"x")
     paths.work_dir(tmp_path).joinpath("crawl-20261206T061902Z.duckdb.wal").write_bytes(b"x")
-    live = paths.published_path(tmp_path, "20261122T061841Z")
+    live = paths.published_path(tmp_path, "20261122T061841Z.1")  # a rescore of the same crawl
     live.write_bytes(b"x")
     paths.write_current(tmp_path, live)
 
-    _remove_stale_crawls(tmp_path)
+    remove_old_crawls(tmp_path)
     assert sorted(p.name for p in paths.work_dir(tmp_path).iterdir()) == ["crawl-20261122T061841Z.duckdb"]
 
 
-def test_fresh_crawl_without_live_data_removes_every_old_crawl(tmp_path):
-    from scraper.__main__ import _remove_stale_crawls
+def test_without_live_data_every_old_crawl_is_removed(tmp_path):
+    from scraper.publish import remove_old_crawls
     from speedstats import paths
 
     paths.crawl_path(tmp_path, "20261129T061940Z").write_bytes(b"x")
-    _remove_stale_crawls(tmp_path)
+    remove_old_crawls(tmp_path)
     assert list(paths.work_dir(tmp_path).glob("crawl-*")) == []
-
-
-def test_dry_run_crawls_are_never_resumed_or_scored_by_default(tmp_path):
-    from scraper.__main__ import _latest_crawl
-    from speedstats import paths
-
-    paths.crawl_path(tmp_path, "20261206T061902Z").write_bytes(b"x")
-    paths.crawl_path(tmp_path, "20261213T061902Z-dryrun-sample-v2").write_bytes(b"x")
-    assert _latest_crawl(tmp_path).name == "crawl-20261206T061902Z.duckdb"

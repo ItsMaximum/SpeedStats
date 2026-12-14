@@ -37,8 +37,7 @@ def configure(
 
 
 def normalize(con: duckdb.DuckDBPyConnection) -> None:
-    """Build the intermediate tables from the raw ones. Crawl files from before a column was added get it first."""
-    con.execute(sql_text("raw_schema.sql"))
+    """Build the tables score.sql reads from the raw crawl tables."""
     con.execute(sql_text("normalize.sql"))
 
 

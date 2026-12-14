@@ -19,10 +19,6 @@ on:
         type: choice
         options: [v1, v2]
         default: v1
-      dry_run:
-        description: "Crawl through v1 and check it against v2 without publishing anything (ignores resume and force)"
-        type: boolean
-        default: false
 
 concurrency:
   group: scrape
@@ -31,7 +27,8 @@ concurrency:
 jobs:
   scrape:
     runs-on: [self-hosted, speedstats]
-    timeout-minutes: 1440
+    # a v1 scrape takes about 2 hours; v2 (every board) about 36 hours
+    timeout-minutes: ${{ inputs.runs_source == 'v2' && 2880 || 360 }}
     steps:
       - uses: actions/checkout@v7
       - name: Mask proxy names in this run's log
@@ -44,16 +41,11 @@ jobs:
           RESUME: ${{ github.event_name == 'schedule' || inputs.resume }}
           FORCE: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
           RUNS_SOURCE: ${{ inputs.runs_source || 'v1' }}
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         run: |
           # run the scraper from the exact image the api is serving (pinned by the last Deploy), no pull needed
           export SPEEDSTATS_IMAGE=$(docker inspect --format '{{.Config.Image}}' speedstats-api-1)
           echo "image: $SPEEDSTATS_IMAGE"
           rm -f /opt/speedstats/data/step-summary.md
-          if [ "$DRY_RUN" = "true" ]; then
-            docker compose run --rm scraper dry-run
-            exit
-          fi
           FLAGS="--runs-source $RUNS_SOURCE"
           [ "$RESUME" = "true" ] && FLAGS="$FLAGS --resume"
           [ "$FORCE" = "true" ] && FLAGS="$FLAGS --force"
@@ -63,13 +55,6 @@ jobs:
         run: |
           ids=$(docker ps -q --filter label=com.docker.compose.project=speedstats --filter label=com.docker.compose.service=scraper)
           if [ -n "$ids" ]; then docker stop $ids; echo "stopped scraper container(s); the next run resumes the crawl"; fi
-      - name: Keep the dry run's comparison files
-        if: always() && github.event_name == 'workflow_dispatch' && inputs.dry_run
-        uses: actions/upload-artifact@v4
-        with:
-          name: dry-run-comparison
-          path: /opt/speedstats/data/compare
-          if-no-files-found: ignore
       - name: Job summary
         if: always()
         run: |

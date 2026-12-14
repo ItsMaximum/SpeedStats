@@ -1,6 +1,6 @@
 -- Scores every leaderboard and writes the published tables into the attached `pub` database.
 --
--- Input (regular tables in the work database, produced by normalize.sql or legacy.py):
+-- Input (regular tables in the work database, produced by normalize.sql):
 --   games_d(id, name, url, default_timer)      series_d(id, name, url)       game_series_d(game_id, series_id)
 --   platforms_d(id, name, url)                 areas_d(id, name, full_name, lb_name, lb_flag, parent_id)
 --   players_d(id, name, url, area_id, country, flag, color1, color2, is_guest)
