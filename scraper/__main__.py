@@ -18,8 +18,7 @@ from speedstats.config import settings
 
 
 def _latest_crawl(data_dir: Path) -> Path | None:
-    """The newest crawl file; dry-run crawls are never resumed or scored."""
-    crawls = sorted(c for c in paths.work_dir(data_dir).glob("crawl-*.duckdb") if "dryrun" not in c.name)
+    crawls = sorted(paths.work_dir(data_dir).glob("crawl-*.duckdb"))
     return crawls[-1] if crawls else None
 
 
@@ -34,17 +33,6 @@ def _unfinished_crawl(data_dir: Path) -> Path | None:
     finally:
         con.close()
     return None if row and row[0] == "games_crawled" else latest
-
-
-def _remove_stale_crawls(data_dir: Path) -> None:
-    """Before a fresh full crawl: delete crawl files of earlier runs, except the crawl behind the live data."""
-    live = paths.read_current(data_dir)
-    keep = paths.crawl_path(data_dir, live.stem.removeprefix("speedstats-")) if live else None
-    for crawl in paths.work_dir(data_dir).glob("crawl-*.duckdb"):
-        if crawl != keep:
-            crawl.unlink(missing_ok=True)
-            Path(f"{crawl}.wal").unlink(missing_ok=True)
-            logging.info("removed stale crawl file %s", crawl.name)
 
 
 async def _run_crawl(path: Path, cfg, resume: bool) -> None:
@@ -121,7 +109,9 @@ def cmd_crawl(args: argparse.Namespace) -> int:
         path, resume = unfinished, True  # continue the unfinished crawl
     else:
         if not (args.only_series or args.only_games):
-            _remove_stale_crawls(data_dir)
+            from scraper.publish import remove_old_crawls
+
+            remove_old_crawls(data_dir)  # earlier runs' crawl files, except the one behind the live data
         path = paths.crawl_path(data_dir, new_version())  # nothing to resume: start fresh
     cfg = _crawl_config(only_series=args.only_series, only_games=args.only_games, runs_source=args.runs_source)
     logging.info("crawl file: %s (resume=%s)", path, resume)
@@ -244,56 +234,6 @@ def _write_job_summary(report) -> None:
     _append_job_summary("\n".join(lines) + "\n")
 
 
-def cmd_dry_run(args: argparse.Namespace) -> int:
-    """The weekly job through v1 without publishing, plus the checks that v1 gives the same site as v2."""
-    from scraper import compare_api, compare_crawls
-    from scraper.dry_run import live_crawl, pick_sample
-    from scraper.score import new_version
-
-    data_dir = Path(args.data_dir)
-    stamp = new_version()
-    out = data_dir / "compare" / stamp
-    full = paths.crawl_path(data_dir, f"{stamp}-dryrun")
-    logging.info("1/4 full crawl through v1 -> %s", full.name)
-    started = time.time()
-    asyncio.run(_run_crawl(full, _crawl_config(only_series=args.only_series, runs_source="v1"), False))
-    crawl_minutes = (time.time() - started) / 60
-
-    sample = pick_sample(full, args.sample, extra=_game_ids(args.sample_games))
-    logging.info("2/4 the same %d games through v1 and v2", len(sample))
-    sample_v1 = paths.crawl_path(data_dir, f"{stamp}-dryrun-sample-v1")
-    sample_v2 = paths.crawl_path(data_dir, f"{stamp}-dryrun-sample-v2")
-    asyncio.run(_run_crawl(sample_v1, _crawl_config(only_games=sample, runs_source="v1"), False))
-    asyncio.run(_run_crawl(sample_v2, _crawl_config(only_games=sample, runs_source="v2"), False))
-
-    logging.info("3/4 comparing the sample (v1 vs v2, same time)")
-    results = {
-        "sample: every run and player": compare_crawls.run(sample_v1, sample_v2, out / "sample"),
-        "sample: what the API serves": compare_api.run(sample_v1, sample_v2, out / "sample"),
-    }
-
-    logging.info("4/4 scoring and validating the full v1 crawl; comparing it with the live crawl")
-    new = score_crawl(full, data_dir, excluded_players=settings.excluded_players, set_current=False)
-    report = _validate(new, data_dir)
-    baseline = Path(args.baseline) if args.baseline else live_crawl(data_dir)
-    if baseline is not None:
-        compare_crawls.run(baseline, full, out / "baseline")
-
-    lines = [
-        f"## Dry run {stamp}: {'PASS' if all(v == 0 for v in results.values()) and report.ok else 'FAIL'}",
-        "",
-        f"- full v1 crawl: {crawl_minutes:.0f} minutes, {len(sample)} games sampled",
-        *(f"- {name}: {'identical' if code == 0 else 'DIFFERENCES'}" for name, code in results.items()),
-        f"- scoring and validation of the full crawl: {'ok' if report.ok else 'FAILED'}",
-        f"- coverage against the live crawl ({baseline.name if baseline else 'none on disk'}): see the log",
-        f"- comparison files: {out}",
-        "",
-    ]
-    _append_job_summary("\n".join(lines))
-    print("\n".join(lines))
-    return 0 if all(v == 0 for v in results.values()) and report.ok else 1
-
-
 def cmd_bootstrap(args: argparse.Namespace) -> int:
     from scraper.publish import bootstrap_from_r2
 
@@ -351,13 +291,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--runs-source", choices=["v1", "v2"], default="v1", help="see crawl --runs-source")
     p.set_defaults(func=cmd_all)
-
-    p = sub.add_parser("dry-run", help="crawl through v1 and check it against v2 without publishing anything")
-    p.add_argument("--sample", type=int, default=500, help="games to crawl through both sources (default 500)")
-    p.add_argument("--sample-games", nargs="+", metavar="ID", help="game ids to add to the sample (or @file)")
-    p.add_argument("--baseline", help="crawl file to compare the full crawl with (default: the live data's crawl)")
-    p.add_argument("--only-series", metavar="ID", help="limit the whole dry run to one series (to try it out)")
-    p.set_defaults(func=cmd_dry_run)
 
     p = sub.add_parser("bootstrap", help="download the latest published database from R2")
     p.set_defaults(func=cmd_bootstrap)

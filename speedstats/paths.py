@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 CURRENT = "CURRENT"
@@ -21,6 +22,11 @@ def crawl_path(data_dir: Path, version: str) -> Path:
 
 def published_path(data_dir: Path, version: str) -> Path:
     return data_dir / f"speedstats-{version}.duckdb"
+
+
+def version_of(published: Path) -> str:
+    """The data version of a published file; a rescore of the same crawl is named speedstats-<version>.<n>.duckdb."""
+    return re.sub(r"\.\d+$", "", published.stem.removeprefix("speedstats-"))
 
 
 def read_current(data_dir: Path) -> Path | None:

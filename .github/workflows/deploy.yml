@@ -63,10 +63,23 @@ jobs:
           for p in ${SRC_PROXIES//,/ }; do echo "::add-mask::$p"; done
       - name: Write /opt/speedstats/.env from repository secrets and variables
         # Secrets: Settings -> Secrets and variables -> Actions. Editing one and re-running Deploy updates the VM;
-        # the file never lives in the repo. Non-secret settings are repository *variables*.
+        # the file never lives in the repo. Non-secret settings are repository *variables*, written only when set:
+        # speedstats/config.py holds the defaults.
+        env:
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          PUBLIC_URL: ${{ vars.PUBLIC_URL }}
+          SRC_PER_PROXY_CONCURRENCY: ${{ vars.SRC_PER_PROXY_CONCURRENCY }}
+          SRC_WINDOW_REQUESTS: ${{ vars.SRC_WINDOW_REQUESTS }}
+          SRC_WINDOW_SECONDS: ${{ vars.SRC_WINDOW_SECONDS }}
+          SRC_V1_WINDOW_REQUESTS: ${{ vars.SRC_V1_WINDOW_REQUESTS }}
+          SRC_V1_WINDOW_SECONDS: ${{ vars.SRC_V1_WINDOW_SECONDS }}
+          EXCLUDED_GAMES: ${{ vars.EXCLUDED_GAMES }}
+          EXCLUDED_CATEGORIES: ${{ vars.EXCLUDED_CATEGORIES }}
+          MIN_LEADERBOARDS: ${{ vars.MIN_LEADERBOARDS }}
         run: |
           umask 077
-          cat > /opt/speedstats/.env <<'EOF'
+          {
+            cat <<'EOF'
           SRC_PROXIES=${{ secrets.SRC_PROXIES }}
           EXCLUDED_PLAYERS=${{ secrets.EXCLUDED_PLAYERS }}
           CLOUDFLARE_ZONE_ID=${{ secrets.CLOUDFLARE_ZONE_ID }}
@@ -74,15 +87,12 @@ jobs:
           R2_ACCOUNT_ID=${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID=${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY=${{ secrets.R2_SECRET_ACCESS_KEY }}
-          R2_BUCKET=${{ vars.R2_BUCKET || 'speedstats' }}
-          PUBLIC_URL=${{ vars.PUBLIC_URL || 'https://speedstats.app' }}
-          SRC_PER_PROXY_CONCURRENCY=${{ vars.SRC_PER_PROXY_CONCURRENCY || '2' }}
-          SRC_WINDOW_REQUESTS=${{ vars.SRC_WINDOW_REQUESTS || '500' }}
-          SRC_WINDOW_SECONDS=${{ vars.SRC_WINDOW_SECONDS || '1200' }}
-          EXCLUDED_GAMES=${{ vars.EXCLUDED_GAMES || 'w6jrzxdj' }}
-          EXCLUDED_CATEGORIES=${{ vars.EXCLUDED_CATEGORIES || 'n2y350ed,5dw43j0k' }}
-          MIN_LEADERBOARDS=${{ vars.MIN_LEADERBOARDS || '600000' }}
           EOF
+            for name in R2_BUCKET PUBLIC_URL SRC_PER_PROXY_CONCURRENCY SRC_WINDOW_REQUESTS SRC_WINDOW_SECONDS \
+                        SRC_V1_WINDOW_REQUESTS SRC_V1_WINDOW_SECONDS EXCLUDED_GAMES EXCLUDED_CATEGORIES MIN_LEADERBOARDS; do
+              if [ -n "${!name}" ]; then echo "$name=${!name}"; fi
+            done
+          } > /opt/speedstats/.env
       - name: Pull and restart the API
         env:
           SPEEDSTATS_IMAGE: ${{ needs.build.outputs.image }}:${{ env.REF }}

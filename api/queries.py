@@ -9,8 +9,7 @@ import duckdb
 from api.resolve import ResolvedFilter
 
 # One scope for every query: (series ∪ games ∪ platforms) minus exclusions, restricted by players and locations.
-# Locations filter through the players table (its area_id is the full speedrun.com area path), so the runs table
-# needs no extra column and files published before this change keep working.
+# Locations filter through the players table (its area_id is the full speedrun.com area path).
 SCOPE_CTE = """
 WITH scope AS (
     SELECT r.* FROM runs r

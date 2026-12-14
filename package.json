@@ -12,7 +12,7 @@
     "check": "uv run ruff check . && uv run ruff format --check . && npm --prefix web run typecheck && npm test",
     "gen-types": "uv run python -c \"import json; from api.main import app; print(json.dumps(app.openapi(), indent=1))\" > web/openapi.json && npm --prefix web run gen-types",
     "fixture-db": "uv run python -m scraper fixture-db",
-    "postinstall": "npm --prefix web install --legacy-peer-deps"
+    "postinstall": "npm --prefix web install"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"

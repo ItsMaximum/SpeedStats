@@ -21,7 +21,7 @@ KEEP_VERSIONS = 2
 
 def publish(new: Path, settings: Settings) -> None:
     data_dir = settings.data_dir
-    version = new.stem.removeprefix("speedstats-")
+    version = paths.version_of(new)
     paths.write_current(data_dir, new)
     log.info("CURRENT -> %s", new.name)
 
@@ -124,14 +124,22 @@ def bootstrap_from_r2(settings: Settings) -> Path:
 
 
 def prune(data_dir: Path, keep: int) -> None:
-    """Delete published files older than the newest `keep`, never the live one."""
+    """Delete published files older than the newest `keep` (never the live one) and old crawl files."""
     current = paths.read_current(data_dir)
     published = paths.list_published(data_dir)
     for old in published[:-keep]:
         if old != current:
             old.unlink(missing_ok=True)
             log.info("pruned %s", old.name)
-    for crawl in sorted(paths.work_dir(data_dir).glob("crawl-*.duckdb"))[:-1]:
-        crawl.unlink(missing_ok=True)
-        Path(str(crawl) + ".wal").unlink(missing_ok=True)
-        log.info("pruned %s", crawl.name)
+    remove_old_crawls(data_dir)
+
+
+def remove_old_crawls(data_dir: Path) -> None:
+    """Delete every crawl file except the one the live data was scored from."""
+    live = paths.read_current(data_dir)
+    keep = paths.crawl_path(data_dir, paths.version_of(live)) if live else None
+    for crawl in paths.work_dir(data_dir).glob("crawl-*.duckdb"):
+        if crawl != keep:
+            crawl.unlink(missing_ok=True)
+            Path(f"{crawl}.wal").unlink(missing_ok=True)
+            log.info("removed old crawl file %s", crawl.name)

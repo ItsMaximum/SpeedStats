@@ -21,140 +21,104 @@ FLUSH_ROWS = 20_000
 FLUSH_SECONDS = 2.0
 CHECKPOINT_SECONDS = 300.0
 
+TS = pa.timestamp("us")
+STR = pa.string()
+
+# Arrow types for the rows each table receives; rows are inserted by column name (see raw_schema.sql).
 SCHEMAS: dict[str, pa.Schema] = {
-    "raw_series": pa.schema(
-        [("id", pa.string()), ("name", pa.string()), ("url", pa.string()), ("seen_at", pa.timestamp("us"))]
-    ),
-    "raw_game_list": pa.schema(
-        [("id", pa.string()), ("name", pa.string()), ("url", pa.string()), ("seen_at", pa.timestamp("us"))]
-    ),
-    "raw_game_series": pa.schema(
-        [("game_id", pa.string()), ("series_id", pa.string()), ("seen_at", pa.timestamp("us"))]
-    ),
+    "raw_series": pa.schema([("id", STR), ("name", STR), ("url", STR), ("seen_at", TS)]),
+    "raw_game_list": pa.schema([("id", STR), ("name", STR), ("url", STR), ("seen_at", TS)]),
+    "raw_game_series": pa.schema([("game_id", STR), ("series_id", STR), ("seen_at", TS)]),
     "raw_games": pa.schema(
         [
-            ("id", pa.string()),
-            ("name", pa.string()),
-            ("url", pa.string()),
+            ("id", STR),
+            ("name", STR),
+            ("url", STR),
             ("default_timer", pa.int8()),
-            ("seen_at", pa.timestamp("us")),
             ("load_times", pa.bool_()),
             ("emulator", pa.int8()),
             ("valid_timers", pa.int32()),
+            ("seen_at", TS),
         ]
     ),
     "raw_categories": pa.schema(
         [
-            ("id", pa.string()),
-            ("game_id", pa.string()),
-            ("name", pa.string()),
+            ("id", STR),
+            ("game_id", STR),
+            ("name", STR),
             ("time_direction", pa.int8()),
             ("archived", pa.bool_()),
-            ("seen_at", pa.timestamp("us")),
+            ("seen_at", TS),
         ]
     ),
-    "raw_levels": pa.schema(
-        [
-            ("id", pa.string()),
-            ("game_id", pa.string()),
-            ("name", pa.string()),
-            ("seen_at", pa.timestamp("us")),
-            ("archived", pa.bool_()),
-        ]
-    ),
+    "raw_levels": pa.schema([("id", STR), ("game_id", STR), ("name", STR), ("archived", pa.bool_()), ("seen_at", TS)]),
     "raw_variables": pa.schema(
         [
-            ("id", pa.string()),
-            ("game_id", pa.string()),
-            ("name", pa.string()),
+            ("id", STR),
+            ("game_id", STR),
+            ("name", STR),
             ("is_subcategory", pa.bool_()),
             ("archived", pa.bool_()),
-            ("seen_at", pa.timestamp("us")),
             ("position", pa.int32()),
             ("category_scope", pa.int32()),
             ("level_scope", pa.int32()),
-            ("scope_category_id", pa.string()),
-            ("scope_level_id", pa.string()),
+            ("scope_category_id", STR),
+            ("scope_level_id", STR),
+            ("seen_at", TS),
         ]
     ),
     "raw_values": pa.schema(
-        [
-            ("id", pa.string()),
-            ("variable_id", pa.string()),
-            ("game_id", pa.string()),
-            ("name", pa.string()),
-            ("seen_at", pa.timestamp("us")),
-            ("archived", pa.bool_()),
-        ]
+        [("id", STR), ("variable_id", STR), ("game_id", STR), ("name", STR), ("archived", pa.bool_()), ("seen_at", TS)]
     ),
-    "raw_platforms": pa.schema(
-        [("id", pa.string()), ("name", pa.string()), ("url", pa.string()), ("seen_at", pa.timestamp("us"))]
-    ),
+    "raw_platforms": pa.schema([("id", STR), ("name", STR), ("url", STR), ("seen_at", TS)]),
     "raw_areas": pa.schema(
         [
-            ("id", pa.string()),
-            ("name", pa.string()),
-            ("full_name", pa.string()),
-            ("lb_name", pa.string()),
-            ("lb_flag", pa.string()),
-            ("parent_id", pa.string()),
-            ("seen_at", pa.timestamp("us")),
+            ("id", STR),
+            ("name", STR),
+            ("full_name", STR),
+            ("lb_name", STR),
+            ("lb_flag", STR),
+            ("parent_id", STR),
+            ("seen_at", TS),
         ]
     ),
-    "raw_colors": pa.schema(
-        [
-            ("id", pa.string()),
-            ("name", pa.string()),
-            ("dark", pa.string()),
-            ("light", pa.string()),
-            ("seen_at", pa.timestamp("us")),
-        ]
-    ),
+    "raw_colors": pa.schema([("id", STR), ("name", STR), ("dark", STR), ("light", STR), ("seen_at", TS)]),
     "raw_players": pa.schema(
         [
-            ("id", pa.string()),
-            ("name", pa.string()),
-            ("url", pa.string()),
-            ("area_id", pa.string()),
-            ("color1_id", pa.string()),
-            ("color2_id", pa.string()),
-            ("seen_at", pa.timestamp("us")),
+            ("id", STR),
+            ("name", STR),
+            ("url", STR),
+            ("area_id", STR),
+            ("color1_id", STR),
+            ("color2_id", STR),
+            ("color1", STR),
+            ("color2", STR),
             ("is_guest", pa.bool_()),
-            ("color1", pa.string()),
-            ("color2", pa.string()),
+            ("seen_at", TS),
         ]
     ),
     "raw_runs": pa.schema(
         [
             ("ord", pa.int64()),
-            ("run_id", pa.string()),
-            ("game_id", pa.string()),
-            ("category_id", pa.string()),
-            ("level_id", pa.string()),
-            ("value_ids", pa.list_(pa.string())),
-            ("player_ids", pa.list_(pa.string())),
-            ("platform_id", pa.string()),
+            ("run_id", STR),
+            ("game_id", STR),
+            ("category_id", STR),
+            ("level_id", STR),
+            ("value_ids", pa.list_(STR)),
+            ("player_ids", pa.list_(STR)),
+            ("platform_id", STR),
             ("time", pa.float64()),
             ("time_with_loads", pa.float64()),
             ("igt", pa.float64()),
             ("date", pa.int64()),
             ("date_submitted", pa.int64()),
-            ("lb_type", pa.int8()),
-            ("page", pa.int32()),
             ("date_verified", pa.int64()),
             ("emulated", pa.bool_()),
+            ("lb_type", pa.int8()),
         ]
     ),
     "crawl_checkpoint": pa.schema(
-        [
-            ("game_id", pa.string()),
-            ("status", pa.string()),
-            ("categories", pa.int32()),
-            ("pages", pa.int32()),
-            ("runs", pa.int32()),
-            ("error", pa.string()),
-            ("finished_at", pa.timestamp("us")),
-        ]
+        [("game_id", STR), ("status", STR), ("runs", pa.int32()), ("error", STR), ("finished_at", TS)]
     ),
 }
 
@@ -254,11 +218,8 @@ class DbWriter:
                 rows = grouped[table]
                 arrow = pa.Table.from_pylist(rows, schema=SCHEMAS[table])
                 self.con.register("_batch", arrow)
-                self.con.execute(
-                    f"INSERT OR REPLACE INTO {table} SELECT * FROM _batch"
-                    if table == "crawl_checkpoint"
-                    else f"INSERT INTO {table} SELECT * FROM _batch"
-                )
+                verb = "INSERT OR REPLACE" if table == "crawl_checkpoint" else "INSERT"
+                self.con.execute(f"{verb} INTO {table} BY NAME SELECT * FROM _batch")
                 self.con.unregister("_batch")
                 self.rows_written[table] += len(rows)
             self.con.execute("COMMIT")

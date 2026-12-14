@@ -59,18 +59,8 @@ uv run python tools/update_golden.py   # after an intentional scoring change: re
 
 Local crawls use direct requests (no `SRC_PROXIES` in `.env`); keep them to a series or a game.
 
-Compare the v1 and v2 run sources on a few games (`--only-games` takes ids or `@file`), then diff the two crawls:
-
-```bash
-uv run python -m scraper crawl --only-games GAME_ID --version a-v1 --runs-source v1
-uv run python -m scraper crawl --only-games GAME_ID --version a-v2 --runs-source v2
-uv run python -m scraper.compare_crawls data/work/crawl-a-v1.duckdb data/work/crawl-a-v2.duckdb
-uv run python -m scraper.compare_api data/work/crawl-a-v1.duckdb data/work/crawl-a-v2.duckdb
-```
-
-`python -m scraper dry-run` (or the `dry_run` input of the Weekly scrape workflow) does this at full scale on the VM
-without publishing. `--runs-source v2` on `crawl`/`all` (or the workflow's `runs_source` input) is the slow fallback if
-v1 breaks.
+`--only-games` takes ids or `@file` (one id per line). `--runs-source v2` on `crawl`/`all` (or the workflow's
+`runs_source` input) is the slow fallback if v1 breaks.
 
 ## URLs
 
@@ -82,7 +72,7 @@ links keep working. Every box accepts a name or the speedrun.com abbreviation (`
 `england`); a leading `!` excludes (`s=redball&g=!redball5`); a term cannot contain a comma. Players and
 locations narrow the result; series, games and platforms combine. Locations take a continent (`Europe` or its code `EU`; `AF AS EU NA OC SA`), a country
 (`United States`, `us`) or any speedrun.com area under one (`Colorado`, `us/co`, `England`), matched by the
-player's profile location (region level; cities are not crawled). Where a continent code is also a country code (`af`, `as`, `na`, `sa`) the continent
+player's profile location. Where a continent code is also a country code (`af`, `as`, `na`, `sa`) the continent
 wins; use the country's name. The form writes speedrun.com abbreviations into the URL (`g=fpa1`), also for a
 name you typed once the query has resolved it; full names still resolve. Run-level tables (runs, records) report
 the run's points as `Points`, rounded to two decimals.

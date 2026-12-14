@@ -1,6 +1,6 @@
-"""Async client for the speedrun.com v2 API, through the proxy pool, with retries.
+"""Async client for the speedrun.com v2 and v1 APIs, through the proxy pool, with retries.
 
-Params are sent as `_r=<urlsafe base64 JSON>` exactly like the site itself does (and the old speedruncompy fork).
+v2 params are sent as `_r=<urlsafe base64 JSON>` exactly like the site itself does (and the old speedruncompy fork).
 """
 
 from __future__ import annotations
@@ -45,7 +45,6 @@ class NotFound(CrawlError):
 class ClientError(CrawlError):
     def __init__(self, status: int, body: str):
         super().__init__(f"HTTP {status}: {body[:200]}")
-        self.status = status
 
 
 @dataclass
@@ -56,19 +55,19 @@ class LeaderboardPage:
 
 
 def as_int(value: Any) -> int:
-    """v2 sends 64-bit integers as JSON strings ("22"); older payloads and the fixture use numbers."""
+    """v2 sends 64-bit integers as JSON strings ("22"); plain numbers are accepted too."""
     return int(value or 0)
 
 
 def as_seconds(value: Any) -> float | None:
-    """Durations arrive as "198.030s"; older payloads and the fixture use plain seconds."""
+    """Durations arrive as "198.030s"; plain seconds are accepted too."""
     if value is None or value == "":
         return None
     return float(value.removesuffix("s")) if isinstance(value, str) else float(value)
 
 
 def as_epoch(value: Any) -> int | None:
-    """Timestamps arrive as RFC 3339 ("2026-04-18T05:03:31Z"); older payloads and the fixture use unix seconds."""
+    """Timestamps arrive as RFC 3339 ("2026-04-18T05:03:31Z"); unix seconds are accepted too."""
     if value is None or value == "":
         return None
     if isinstance(value, str):
@@ -116,7 +115,7 @@ class SrcClient:
         )
 
     async def request_v1(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        """The older v1 REST API; some data (series membership) is more complete there."""
+        """The v1 REST API: runs (see v1_runs.py), and series membership, which is more complete there."""
         return await self._request(API_V1_URI + path, params or {}, f"v1 {path} {params}", V1)
 
     async def _request(self, url: str, query: dict[str, Any], label: str, kind: str = "") -> dict[str, Any]:
@@ -152,7 +151,6 @@ class SrcClient:
                 last = "invalid JSON"  # proxies occasionally return an HTML error page with 200
                 await self.pool.penalize(proxy, self.transient_delay)
                 continue
-            await self.pool.success(proxy)
             return data
         raise CrawlError(f"{label}: gave up after {self.max_attempts} attempts ({last})")
 

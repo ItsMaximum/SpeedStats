@@ -101,16 +101,7 @@ app = FastAPI(
 
 
 def meta_out(meta: Meta) -> MetaOut:
-    return MetaOut(
-        data_version=meta.data_version,
-        scraped_at=meta.scraped_at,
-        published_at=meta.published_at,
-        row_count=meta.row_count,
-        leaderboard_count=meta.leaderboard_count,
-        player_count=meta.player_count,
-        game_count=meta.game_count,
-        stale=meta.stale,
-    )
+    return MetaOut.model_validate(meta, from_attributes=True)
 
 
 def describe(spec: FilterSpec, filt: ResolvedFilter | None = None) -> str:
@@ -258,14 +249,6 @@ def api_query(request: Request, format: str = Query("json", pattern="^(json|csv)
     return JSONResponse(out.model_dump(mode="json"), headers=headers)
 
 
-_SUGGEST_TABLES = {
-    "games": "games",
-    "series": "series",
-    "platforms": "platforms",
-    "players": "players",
-}
-
-
 @app.get("/api/suggest", response_model=SuggestOut)
 def api_suggest(box: str = Query(pattern="^(series|games|platforms|players|locations)$"), q: str = Query(min_length=1)):
     needle = q.strip().casefold().replace("%", r"\%").replace("_", r"\_")
@@ -294,8 +277,9 @@ def api_suggest(box: str = Query(pattern="^(series|games|platforms|players|locat
             areas = [(n, None if is_continent_code(i) else i) for n, i in con.execute(sql, {"q": needle}).fetchall()]
             rows = (continents + areas)[:10]
         else:
+            # `box` is a table name: the query parameter's pattern allows nothing else
             sql = f"""
-                SELECT name, slug FROM {_SUGGEST_TABLES[box]}
+                SELECT name, slug FROM {box}
                 WHERE name_lower LIKE '%' || $q || '%' ESCAPE '\\' OR slug_lower LIKE $q || '%' ESCAPE '\\'
                 ORDER BY starts_with(name_lower, $q) DESC, starts_with(coalesce(slug_lower, ''), $q) DESC,
                          length(name), name LIMIT 10"""
@@ -389,10 +373,8 @@ def _shell(request: Request) -> Response:
     page = page.replace("__TITLE__", html.escape(f"SpeedStats - {title}" if request.query_params else "SpeedStats"))
     page = page.replace("__DESCRIPTION__", html.escape(f"{title} on SpeedStats, speedrun.com rankings by run value."))
     page = page.replace("__URL__", html.escape(f"{settings.public_url}/?{canonical_query(spec)}"))
-    headers = {"Cache-Control": SHELL_CACHE_CONTROL}
-    if holder.ready:
-        headers.update(cache_headers(holder.meta, f"shell:{BUILD_ID}:{canonical_query(spec)}"))
-        headers["Cache-Control"] = SHELL_CACHE_CONTROL
+    headers = cache_headers(holder.meta, f"shell:{BUILD_ID}:{canonical_query(spec)}") if holder.ready else {}
+    headers["Cache-Control"] = SHELL_CACHE_CONTROL
     return HTMLResponse(page, headers=headers)
 
 
