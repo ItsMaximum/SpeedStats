@@ -111,3 +111,19 @@ jobs:
           echo "API did not become healthy" >&2
           docker compose logs --tail 100 api
           exit 1
+      - name: Purge the Cloudflare cache
+        # API responses stay at the edge for a week and are keyed by URL, so without a purge the old code's output
+        # keeps being served until the next scrape publishes; the new API is serving by now (step above)
+        env:
+          CLOUDFLARE_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_ZONE_ID" ] || [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "CLOUDFLARE_ZONE_ID / CLOUDFLARE_API_TOKEN secrets are not set" >&2; exit 1
+          fi
+          body=$(curl -sS -X POST "https://api.cloudflare.com/client/v4/zones/$CLOUDFLARE_ZONE_ID/purge_cache" \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" \
+            --data '{"purge_everything":true}')
+          if echo "$body" | grep -q '"success": *true'; then echo "Cloudflare cache purged"; exit 0; fi
+          echo "Cloudflare purge failed: $body" >&2
+          exit 1
