@@ -222,3 +222,11 @@ def test_suggest(client):
 def test_shell_serves_something(client):
     assert client.get(f"/index.php?g={WORLD1}").status_code == 200
     assert client.get("/api/nope").status_code == 404
+
+
+@pytest.mark.parametrize("request_type", ["pr", "runs", "records", "leaderboards", "games", "dates", "series"])
+def test_rows_come_in_rank_order(client, request_type):
+    """Points are shown rounded; rows that tie on the rounded value must still follow their rank."""
+    for qs in (f"r={request_type}&m=10000", f"g=fpa1&r={request_type}&m=10000"):
+        ranks = [row[0] for row in query(client, qs)["rows"]]
+        assert ranks == sorted(ranks), (qs, ranks)

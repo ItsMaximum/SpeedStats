@@ -8,6 +8,8 @@ import duckdb
 
 from api.resolve import ResolvedFilter
 
+# Every query orders its rows by its own "Rank" column: ordering by `points` or `value` again would bind to the
+# rounded "Points" output column (DuckDB matches names case-insensitively) and list ties out of rank order.
 # One scope for every query: (series ∪ games ∪ platforms) minus exclusions, restricted by players and locations.
 # Locations filter through the players table (its area_id is the full speedrun.com area path).
 SCOPE_CTE = """
@@ -54,7 +56,7 @@ pts AS (
 )
 SELECT ROW_NUMBER() OVER (ORDER BY points DESC, player) AS "Rank", player AS "Player",
        round(points, 2) AS "Points"
-FROM pts ORDER BY points DESC, player LIMIT $limit
+FROM pts ORDER BY "Rank" LIMIT $limit
 """
 )
 
@@ -63,7 +65,7 @@ RUNS = (
     + """
 SELECT ROW_NUMBER() OVER (ORDER BY value DESC, leaderboard, player) AS "Rank", leaderboard AS "Leaderboard",
        {player_cols} place AS "Place", round(value, 2) AS "Points"
-FROM scope ORDER BY value DESC, leaderboard, player LIMIT $limit
+FROM scope ORDER BY "Rank" LIMIT $limit
 """
 )
 
@@ -77,7 +79,7 @@ best AS (
 )
 SELECT ROW_NUMBER() OVER (ORDER BY value DESC, leaderboard) AS "Rank", leaderboard AS "Leaderboard", {player_cols}
        round(value, 2) AS "Points"
-FROM best ORDER BY value DESC, leaderboard LIMIT $limit
+FROM best ORDER BY "Rank" LIMIT $limit
 """
 )
 
@@ -86,7 +88,7 @@ GROUPED = (
     + """
 SELECT ROW_NUMBER() OVER (ORDER BY points DESC, k) AS "Rank", k AS "{label}", round(points, 2) AS "Points"
 FROM (SELECT {column} AS k, SUM(value) AS points FROM scope WHERE {column} IS NOT NULL GROUP BY 1)
-ORDER BY points DESC, k LIMIT $limit
+ORDER BY "Rank" LIMIT $limit
 """
 )
 
@@ -98,7 +100,7 @@ SELECT ROW_NUMBER() OVER (ORDER BY points DESC, series) AS "Rank", series AS "Se
 FROM (SELECT s.name AS series, SUM(r.value) AS points
       FROM scope r JOIN game_series gs ON gs.game_id = r.game_id JOIN series s ON s.id = gs.series_id
       GROUP BY s.id, s.name)
-ORDER BY points DESC, series LIMIT $limit
+ORDER BY "Rank" LIMIT $limit
 """
 )
 
