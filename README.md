@@ -87,7 +87,7 @@ existing Cloudflare Tunnel. Nothing needs ssh after the one-time `ops/vm-setup.s
 
 | what | where |
 |---|---|
-| deploy | push to `main` -> `deploy.yml` builds the image and the self-hosted runner restarts the API |
+| deploy | push to `main` -> `deploy.yml` builds the image, the self-hosted runner restarts the API, then the Cloudflare cache is purged |
 | weekly scrape | `scrape.yml`, Sundays 2 AM Eastern (or *Run workflow*); logs, re-run and a summary in the Actions tab |
 | container logs | `logs.speedstats.app` (Dozzle, behind Cloudflare Access) |
 | traffic, cache, tunnel | Cloudflare dashboard |
