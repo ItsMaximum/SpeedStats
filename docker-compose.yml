@@ -37,7 +37,7 @@ services:
       DOZZLE_ENABLE_ACTIONS: "true"
 
   cloudflared:
-    image: cloudflare/cloudflared:2026.12.0
+    image: cloudflare/cloudflared:2026.12.2
     restart: unless-stopped
     network_mode: host
     command: tunnel --no-autoupdate run
